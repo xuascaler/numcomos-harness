@@ -10,6 +10,7 @@ import { readOpenAIChatStreamEvent, splitSseEvents } from '../../../src/main/lib
 import { COWORK_SESSION_PAGE_SIZE } from '../../../src/shared/cowork/constants';
 import { Action, type Frame, isActive, type Message, Progress, Role, Route, State } from '../contract';
 import type { Agent } from './agent';
+import { sampler } from './metrics';
 import { atomic, Conflict, createRuns } from './runs';
 import { createTasks } from './tasks';
 
@@ -76,6 +77,10 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   const native = (id: string) => db.prepare('SELECT native FROM native_sessions WHERE session=?').get(id)?.native;
   const runs = createRuns(db, agent, config.model);
   const tasks = createTasks(db, runs);
+  const sample = sampler(db, agent?.files.root ?? '.');
+  const defaultModel = config.model;
+  let paused = false;
+  let restarting = false;
   let skills = '';
   function recover() {
     runs.recover();
@@ -149,30 +154,47 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         return reply(401);
       }
       if (config.owner) {
+        if (restarting) return reply(503);
         if (req.headers['x-runtime-owner'] !== config.owner) return reply(403);
+        const status = () => {
+          const held = db.prepare('SELECT 1 FROM task_runs WHERE status IN (?,?,?) LIMIT 1')
+            .get(State.running, State.cancelling, State.review);
+          const due = db.prepare('SELECT min(due) AS n FROM tasks WHERE status NOT IN (?,?)')
+            .get(State.review, State.running)?.n;
+          return { owner: config.owner, generation, skills, paused, model: config.model, defaultModel,
+            busy: !!held || busy > 0 || active.size > 0, due };
+        };
         if (url === Route.control && method === Method.get) {
           if (!agent?.ready()) return reply(503);
-          return reply(200, { owner: config.owner, generation, skills });
+          return reply(200, status());
         }
         if (req.headers['x-runtime-generation'] !== generation) return reply(409);
         if (url === Route.control && method === 'PUT' && agent) {
           const pins = await body(req);
           if (!Array.isArray(pins) || pins.length > 16 || pins.some(p =>
             typeof p?.content !== 'string' || digest(p.content).toString('hex') !== p.digest)) return reply(400);
+          const chosen = req.headers['x-model-id'];
+          const model = typeof chosen === 'string' ? decodeURIComponent(chosen) : defaultModel;
+          if (!agent.models.includes(model)) return reply(409);
+          paused = req.headers['x-paused'] === '1';
+          config.model = model;
+          runs.selectModel(model);
           agent.syncSkills(pins);
           if (!skills) recover();
           skills = digest(JSON.stringify(pins)).toString('hex');
           return reply(200);
         }
         if (!skills) return reply(503);
+        if (url === Route.restart && method === Method.post) {
+          if (status().busy) return reply(409);
+          restarting = true;
+          res.once('finish', () => server.close());
+          return reply(200);
+        }
         if (url === Route.control && method === Method.post) {
           if (!agent?.ready()) return reply(503);
-          tick();
-          const held = db.prepare('SELECT 1 FROM task_runs WHERE status IN (?,?,?) LIMIT 1')
-            .get(State.running, State.cancelling, State.review);
-          const due = db.prepare('SELECT min(due) AS n FROM tasks WHERE status NOT IN (?,?)')
-            .get(State.review, State.running)?.n;
-          return reply(200, { owner: config.owner, generation, busy: !!held || busy > 0 || active.size > 0, due });
+          if (!paused) tick();
+          return reply(200, { ...status(), metrics: sample(config.model, agent.models, agent.mcp.filter(m => m.enabled).length) });
         }
       }
       if (url === Route.agent && method === Method.get) return reply(200, {

@@ -4,10 +4,11 @@ import type { IncomingMessage } from 'node:http';
 import postgres from 'postgres';
 
 import { type Account, Management, Route } from '../contract';
+import type { Settings } from './kubernetes';
 import type { Provider } from './sso';
 import { hash, type Tenant } from './tenants';
 
-export type Directory = { users: Tenant[]; admins?: string[]; reserved?: string[]; oidc?: Provider };
+export type Directory = { settings?: Settings; webhook?: string; users: Tenant[]; admins?: string[]; reserved?: string[]; oidc?: Provider };
 export async function migrate(tx: postgres.TransactionSql, options: Directory) {
   const { users, admins = [], reserved = [] } = options;
   if ([...admins, ...reserved].some(id => !users.some(u => u.id === id)) ||
@@ -37,8 +38,12 @@ export async function installed(tx: postgres.TransactionSql, owner: string) {
     WHERE owner=${owner} AND NOT retired ORDER BY slug`;
 }
 
-class Invalid extends Error {}
-async function input(req: IncomingMessage) {
+export async function audit(tx: postgres.Sql | postgres.TransactionSql, actor: string, action: string, target: string) {
+  await tx`INSERT INTO lobster_audit(actor,action,target) VALUES(${actor},${action},${target})`;
+}
+
+export class Invalid extends Error {}
+export async function input(req: IncomingMessage) {
   const parts = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -90,6 +95,8 @@ export function center(sql: postgres.Sql, options: Directory) {
           const [current] = await tx`SELECT * FROM lobster_accounts WHERE owner=${owner} FOR UPDATE`;
           if (!current || (owner === actor.owner && action !== Management.rotate &&
             !(action === Management.save && enabled === true && admin === true && current.login_hash))) throw new Invalid();
+          if (typeof action !== 'string') throw new Invalid();
+          await audit(tx, actor.owner, action, owner);
           await tx`DELETE FROM lobster_sessions WHERE owner=${owner}`;
           if (action === Management.rotate && current.enabled) {
             const token = randomBytes(32).toString('hex');
@@ -134,6 +141,7 @@ export function center(sql: postgres.Sql, options: Directory) {
             if (pins.length > 16 || JSON.stringify(pins).length > 32768) throw new Invalid();
           }
         } else return null;
+        await audit(tx, actor.owner, action, slug + '@' + version);
         return {};
       });
       return result ? reply(200, result) : reply(403);
@@ -143,5 +151,9 @@ export function center(sql: postgres.Sql, options: Directory) {
       throw error;
     }
   }
-  return { identify, handle };
+  async function verifyAdmin(tx: postgres.TransactionSql, req: IncomingMessage, session: string, owner: string) {
+    return !!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${owner} AND enabled AND admin
+      AND ${credential(req.headers.authorization, session)} FOR SHARE`).length;
+  }
+  return { identify, handle, verifyAdmin };
 }

@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 
-import { Management as Op, Route } from '../contract';
+import { Management as Op, Ops, Route } from '../contract';
 import { platform } from './platform';
 import { hash } from './tenants';
 
@@ -17,7 +17,7 @@ test.skipIf(!database)('accounts, signed OIDC login, session revocation and pinn
   const secret = 'k'.repeat(36) + stamp;
   const users = [admin, owner].map(id => ({ id, loginHash: hash(secret + id), workerToken: secret + id + 'w' }));
   const origin = 'https://console.example', issuer = 'https://login.example';
-  const manager = await platform({ users, admins: [admin], reserved: [owner], database: database!, idleMs: 60000,
+  const manager = await platform({ webhook: 'https://alert.example', users, admins: [admin], reserved: [owner], database: database!, idleMs: 60000,
     oidc: { origin, issuer, client: 'console', secret } });
   manager.server.listen(0, '127.0.0.1');
   await once(manager.server, 'listening');
@@ -33,6 +33,17 @@ test.skipIf(!database)('accounts, signed OIDC login, session revocation and pinn
     expect((await change(profile)).status).toBe(200);
     const { token } = await (await change({ owner, action: Op.rotate })).json();
     expect((await send(Route.users, token)).status).toBe(403);
+    expect((await send(Route.ops, token)).status).toBe(403);
+    const pause = { owner, action: Ops.pause };
+    expect((await send(Route.ops, token, pause)).status).toBe(403);
+    expect((await send(Route.ops, secret + admin, pause)).status).toBe(200);
+    expect((await send(Route.ops, secret + admin, { owner, action: Ops.restart })).status).toBe(409);
+    expect((await send(Route.ops, secret + admin, { owner, action: Ops.model, model: 'unknown' })).status).toBe(400);
+    const dashboard = await (await send(Route.ops, secret + admin)).json();
+    expect(dashboard.runtimes).toContainEqual(expect.objectContaining({ owner, paused: true }));
+    expect(dashboard.audit).toContainEqual(expect.objectContaining({ actor: admin, action: Ops.pause, target: owner }));
+    expect(JSON.stringify(dashboard)).not.toContain(secret);
+    expect(JSON.stringify(dashboard)).not.toContain(token);
     expect((await send(Route.skills, token, skill)).status).toBe(403);
     expect((await send(Route.skills, secret + admin, skill)).status).toBe(200);
     expect((await send(Route.skills, secret + admin, skill)).status).toBe(409);
@@ -40,6 +51,21 @@ test.skipIf(!database)('accounts, signed OIDC login, session revocation and pinn
     expect((await (await send(Route.skills, token)).json())[0].installed).toBe(true);
     expect((await (await send(Route.skills, secret + admin)).json())[0].installed).toBe(false);
 
+    const deliver = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', deliver);
+    const now = Date.now() + 180000;
+    await manager.notify([owner], now);
+    await manager.notify([owner], now + 1000);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver).toHaveBeenCalledWith('https://alert.example', expect.objectContaining({
+      body: expect.stringContaining('heartbeat'),
+    }));
+    await sql`UPDATE lobster_runtimes SET sleeping=true WHERE owner=${owner}`;
+    await manager.notify([owner], now + 3000);
+    expect(deliver).toHaveBeenLastCalledWith('https://alert.example', expect.objectContaining({
+      body: expect.stringContaining('resolved'),
+    }));
+    vi.unstubAllGlobals();
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const original = fetch;
     let nonce = '';
@@ -82,6 +108,7 @@ test.skipIf(!database)('accounts, signed OIDC login, session revocation and pinn
     manager.server.close();
     await manager.close();
     await sql`DELETE FROM lobster_runtimes WHERE owner IN (${admin},${owner})`;
+    await sql`DELETE FROM lobster_audit WHERE actor IN (${admin},${owner})`;
     await sql`DELETE FROM lobster_skills WHERE slug=${skill.slug}`;
     await sql.end();
   }

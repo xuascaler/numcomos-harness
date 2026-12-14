@@ -31,7 +31,7 @@ if (command === Command.init || command === Command.add) {
   for (const { id, login, workerToken } of accounts) {
     save(id + '.login', login);
     save(service(id) + '.env', 'WEB_TOKEN=' + workerToken +
-      '\nMODEL=\nMODEL_API_KEY=\nMODEL_ENDPOINT=\nMCP_SERVERS=[]\nMCP_ALLOWED_TOOLS=');
+      '\nMODEL=\nMODEL_API_KEY=\nMODEL_ENDPOINT=\nMODEL_ALLOWLIST=\nMODEL_PRICING={}\nMCP_SERVERS=[]\nMCP_ALLOWED_TOOLS=');
   }
   if (command === Command.add) {
     if (!/^PLATFORM_USERS=/m.test(existing)) throw new Error('Missing PLATFORM_USERS');
@@ -93,6 +93,8 @@ function cluster() {
     return doc;
   }
 
+  const configurable = config.K8S_ADMIN_SETTINGS === 'true';
+  const providers = configurable && !!config.ADMIN_MODEL_ENDPOINTS?.trim();
   const account = 'lobster-manager';
   const rbac = { apiVersion: 'rbac.authorization.k8s.io/v1', metadata: { name: account } };
   const docs = [
@@ -104,11 +106,24 @@ function cluster() {
     template('Service', 'lobster-web', 'lobster-web'), template('Deployment', 'lobster-web', 'lobster-web'),
     template('Service', 'lobster-api'),
   ];
+  const operator = 'lobster-operator';
+  if (configurable) {
+    const metadata = { name: operator };
+    const apiVersion = rbac.apiVersion;
+    docs.push({ apiVersion: 'v1', kind: 'ServiceAccount', metadata },
+      { apiVersion, kind: 'Role', metadata, rules: [
+        { apiGroups: ['apps'], resources: ['deployments', 'deployments/scale'], resourceNames: names, verbs: ['patch'] },
+        ...(providers ? [{ apiGroups: [''], resources: ['secrets'],
+          resourceNames: names.map(name => name + '-model'), verbs: ['patch'] }] : []),
+      ] },
+      { apiVersion, kind: 'RoleBinding', metadata, subjects: [{ kind: 'ServiceAccount', name: operator }],
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: operator } });
+  }
   for (const name of ['lobster-api', 'lobster-scheduler']) {
     const deployment = template('Deployment', name);
     const pod = deployment.spec.template.spec;
     pod.automountServiceAccountToken = true;
-    pod.serviceAccountName = account;
+    pod.serviceAccountName = configurable && name === 'lobster-api' ? operator : account;
     delete pod.volumes;
     const container = pod.containers[0];
     delete container.volumeMounts;
@@ -129,6 +144,11 @@ function cluster() {
     pod.volumes.find((v: { name: string }) => v.name === 'history').persistentVolumeClaim.claimName = name;
     const worker = pod.containers[0];
     worker.envFrom = [{ secretRef: { name } }];
+    if (providers) {
+      const override = name + '-model';
+      docs.push({ apiVersion: 'v1', kind: 'Secret', metadata: { name: override }, type: 'Opaque' });
+      worker.envFrom.push({ secretRef: { name: override } });
+    }
     worker.env = [{ name: 'RUNTIME_OWNER', value: id }];
     docs.push(template('PersistentVolumeClaim', name, 'lobster-history'), template('Service', name), deployment,
       { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name },

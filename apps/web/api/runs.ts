@@ -24,6 +24,10 @@ type Input = { prompt: string; taskId?: string; session?: string; key?: string; 
 
 export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: string) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS model_usage (
+      runId TEXT NOT NULL, at INTEGER NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS usage_time ON model_usage(at);
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY, prompt TEXT NOT NULL, schedule TEXT NOT NULL, zone TEXT NOT NULL,
       due INTEGER NOT NULL, status TEXT NOT NULL, result TEXT
@@ -133,7 +137,10 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
               .run(fileId, id, file.name, file.content, digest, size);
             event(id, Progress.artifact, JSON.stringify({ fileId, name: file.name, size, digest }));
           });
-        }, instructions);
+        }, instructions, JSON.parse(run.snapshot).model, (input, output) => {
+          db.prepare('INSERT INTO model_usage VALUES(?,?,?,?,?)')
+            .run(id, Date.now(), JSON.parse(run.snapshot).model, input, output);
+        });
       for await (const text of stream) {
         signal.throwIfAborted();
         answer += text;
@@ -253,7 +260,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     });
   }
 
-  return { claim, launch, recover, resume, blocked, cancel, acknowledge, page, events, get, erase,
+  return { selectModel: (id: string) => { model = id; }, claim, launch, recover, resume, blocked, cancel, acknowledge, page, events, get, erase,
     wait: (id: string) => jobs.get(id), drain: () => Promise.all([...jobs.values()]) };
 }
 export type Runs = ReturnType<typeof createRuns>;

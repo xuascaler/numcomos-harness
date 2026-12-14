@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 
-import { Route } from '../contract';
+import { Ops, Route } from '../contract';
 import { platform } from './platform';
 import { authenticate, hash, owners } from './tenants';
 
@@ -42,9 +42,11 @@ test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes
   await once(worker, 'listening');
   const address = () => 'http://127.0.0.1:' + (worker.address() as AddressInfo).port;
   const scale = vi.fn(async (_id: string, replicas: 0 | 1) => {
-    if (replicas === 1) generation = 'boot2';
+    if (replicas === 1) generation = generation === 'boot1' ? 'boot2' : 'boot3';
   });
-  const manager = await platform({ users: [tenant], database: connection!, idleMs: 60000, scale, address });
+  const patch = vi.fn(async () => {});
+  const endpoint = 'https://model.example/v1/chat/completions';
+  const manager = await platform({ settings: { endpoints: [endpoint], patch }, users: [tenant], admins: [tenant.id], database: connection!, idleMs: 60000, scale, address });
   try {
     await Promise.all([manager.tick(tenant), manager.tick(tenant)]);
     expect(calls).toBe(1);
@@ -75,10 +77,36 @@ test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes
     const body = JSON.stringify({ id: 'task' });
     const result = await fetch(base + Route.tasks, { headers, body, method: 'DELETE' });
     expect((await result.json()).body).toBe(body);
+    const action = (op: string, extra?: object) => fetch(base + Route.ops, {
+      headers, method: 'POST', body: JSON.stringify({ owner: tenant.id, action: op, ...extra }),
+    });
+    const limits = { cpu: 1200, memory: 2000 };
+    expect((await action(Ops.quota, limits)).status).toBe(409);
+    busy = true;
+    expect((await action(Ops.sleep)).status).toBe(409);
+    expect((await action(Ops.restart)).status).toBe(409);
+    busy = false;
+    expect((await action(Ops.sleep)).status).toBe(200);
+    expect((await action(Ops.quota, { ...limits, cpu: 0 })).status).toBe(400);
+    expect((await action(Ops.provider, { endpoint: 'https://invalid.example', key: 'not-recorded' })).status).toBe(400);
+    expect(patch).not.toHaveBeenCalled();
+    expect((await action(Ops.quota, limits)).status).toBe(200);
+    expect((await action(Ops.provider, { endpoint, key: 'not-recorded' })).status).toBe(200);
+    expect(patch).toHaveBeenCalledTimes(2);
+    const dashboard = await (await fetch(base + Route.ops, { headers })).text();
+    expect(dashboard).not.toContain('not-recorded');
+    expect(dashboard).toContain(endpoint);
+    expect((await action(Ops.resetProvider)).status).toBe(200);
+    const count = calls;
+    expect((await fetch(base + Route.ops, { headers })).status).toBe(200);
+    expect(calls).toBe(count);
+    expect((await action(Ops.wake)).status).toBe(200);
+    expect(generation).toBe('boot3');
   } finally {
     worker.close();
     manager.server.close();
     await manager.close();
+    await sql`DELETE FROM lobster_audit WHERE actor=${tenant.id}`;
     await sql`DELETE FROM lobster_runtimes WHERE owner=${tenant.id}`;
     await sql.end();
   }

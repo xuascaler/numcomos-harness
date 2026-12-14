@@ -1,27 +1,80 @@
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 
+import { Ops } from '../contract';
 import { service } from './tenants';
 
 const credentials = '/var/run/secrets/kubernetes.io/serviceaccount/';
 export type Scale = (id: string, replicas: 0 | 1) => Promise<void>;
+export type Change = { action: typeof Ops.quota; cpu: number; memory: number } |
+  { action: typeof Ops.provider; endpoint: string; key: string } |
+  { action: typeof Ops.resetProvider };
+export type Settings = { endpoints: string[]; patch: (id: string, change: Change) => Promise<void> };
 
-// Only touch pre-provisioned Deployments through their scale subresource.
-export const scaleDeployment: Scale = async (id, replicas) => {
+export function modelEndpoints(value: string) {
+  const endpoints = value.split(',').map(v => v.trim()).filter(Boolean);
+  for (const endpoint of endpoints) {
+    const url = new URL(endpoint);
+    if (url.protocol !== 'https:' || url.origin + url.pathname !== endpoint ||
+      !url.pathname.endsWith('/chat/completions')) throw new Error('Invalid ADMIN_MODEL_ENDPOINTS');
+  }
+  return [...new Set(endpoints)];
+}
+
+export function changeFor(action: string, data: Record<string, unknown>, endpoints: string[]): Change | undefined {
+  const { cpu, memory, endpoint, key } = data;
+  if (action === Ops.quota && typeof cpu === 'number' && Number.isInteger(cpu) && cpu >= 500 && cpu <= 16000 &&
+    typeof memory === 'number' && Number.isInteger(memory) && memory >= 768 && memory <= 65536) {
+    return { action, cpu, memory };
+  }
+  if (action === Ops.provider && typeof endpoint === 'string' && endpoints.includes(endpoint) &&
+    typeof key === 'string' && /^[!-~]{1,4096}$/.test(key)) return { action, endpoint, key };
+  if (action === Ops.resetProvider && endpoints.length) return { action };
+}
+
+const merge = 'application/merge-patch+json';
+function patch(path: string, data: object, contentType = merge) {
   const namespace = readFileSync(credentials + 'namespace', 'utf8').trim();
   const token = readFileSync(credentials + 'token', 'utf8').trim();
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const req = request({
       hostname: 'kubernetes.default.svc', ca: readFileSync(credentials + 'ca.crt'),
-      path: '/apis/apps/v1/namespaces/' + namespace + '/deployments/' + service(id) + '/scale',
+      path: path.replace('{namespace}', namespace),
       method: 'PATCH', signal: AbortSignal.timeout(8000),
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/merge-patch+json' },
+      headers: { authorization: 'Bearer ' + token, 'content-type': contentType },
     }, res => {
+      // Never log response bodies. A Secret patch response contains credential material.
       res.resume();
       if (res.statusCode === 200) resolve();
-      else reject(new Error('Scale failed: ' + res.statusCode));
+      else reject(new Error('Kubernetes update failed: ' + res.statusCode));
     });
     req.on('error', reject);
-    req.end(JSON.stringify({ spec: { replicas } }));
+    req.end(JSON.stringify(data));
   });
+}
+
+const deployments = '/apis/apps/v1/namespaces/{namespace}/deployments/';
+export const scaleDeployment: Scale = (id, replicas) =>
+  patch(deployments + service(id) + '/scale', { spec: { replicas } });
+
+export function settingsPatch(id: string, change: Change) {
+  if (change.action === Ops.quota) {
+    const root = '/spec/template/spec/containers/0';
+    return { path: deployments + service(id), contentType: 'application/json-patch+json', data: [
+      { op: 'test', path: '/spec/replicas', value: 0 },
+      { op: 'test', path: root + '/name', value: 'api' },
+      { op: 'replace', path: root + '/resources/limits/cpu', value: change.cpu + 'm' },
+      { op: 'replace', path: root + '/resources/limits/memory', value: change.memory + 'Mi' },
+    ] };
+  }
+  const provider = change.action === Ops.provider ? change : null;
+  return { path: '/api/v1/namespaces/{namespace}/secrets/' + service(id) + '-model', contentType: merge,
+    data: { data: {
+      MODEL_ENDPOINT: provider ? Buffer.from(provider.endpoint).toString('base64') : null,
+      MODEL_API_KEY: provider ? Buffer.from(provider.key).toString('base64') : null,
+    } } };
+}
+export const patchSettings: Settings['patch'] = (id, change) => {
+  const spec = settingsPatch(id, change);
+  return patch(spec.path, spec.data, spec.contentType);
 };

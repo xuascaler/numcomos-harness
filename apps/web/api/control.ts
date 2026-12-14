@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 
 import { Route } from '../contract';
-import { scaleDeployment } from './kubernetes';
+import { modelEndpoints, patchSettings, scaleDeployment } from './kubernetes';
 import { platform } from './platform';
 import { owners } from './tenants';
 
@@ -19,6 +19,9 @@ async function connect() {
           client: env.OIDC_CLIENT_ID ?? '', secret: env.OIDC_CLIENT_SECRET ?? '',
         } : undefined,
         database: env.DATABASE_URL ?? '', idleMs: Number(env.IDLE_SECONDS ?? 1800) * 1000,
+        webhook: env.ALERT_WEBHOOK_URL,
+        settings: env.KUBERNETES_SERVICE_HOST && env.K8S_ADMIN_SETTINGS === 'true'
+          ? { endpoints: modelEndpoints(env.ADMIN_MODEL_ENDPOINTS ?? ''), patch: patchSettings } : undefined,
         scale: env.KUBERNETES_SERVICE_HOST ? scaleDeployment : undefined,
       });
     } catch {
@@ -45,9 +48,17 @@ const server = scheduler ? createServer((req, res) => {
   res.writeHead(req.url === Route.live && Date.now() - heartbeat < 30000 ? 200 : 503);
   res.end();
 }) : control.server;
+let sending = false;
+const alerts = scheduler && env.ALERT_WEBHOOK_URL ? setInterval(() => {
+  if (sending) return;
+  sending = true;
+  void control.notify(users.map(user => user.id)).catch(() => console.error('[Alerts] Could not evaluate alerts'))
+    .finally(() => { sending = false; });
+}, 30000) : undefined;
 const timer = scheduler ? setInterval(poll, 2000) : undefined;
 server.listen(8080, '0.0.0.0');
 process.once('SIGTERM', () => {
+  clearInterval(alerts);
   clearInterval(timer);
   server.close(() => { void control.close(); });
 });

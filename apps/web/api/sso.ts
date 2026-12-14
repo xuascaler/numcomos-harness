@@ -3,7 +3,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as oidc from 'openid-client';
 import type postgres from 'postgres';
 
-import { Route } from '../contract';
+import { Ops, Route } from '../contract';
+import { audit } from './center';
 import { hash } from './tenants';
 
 export type Provider = { issuer: string; origin: string; client: string; secret: string };
@@ -30,7 +31,8 @@ export function singleSignOn(sql: postgres.Sql, provider?: Provider) {
   }
   const session = (req: IncomingMessage) => hash(read(req, cookie.session));
   async function logout(req: IncomingMessage, res: ServerResponse) {
-    await sql`DELETE FROM lobster_sessions WHERE digest=${session(req)}`;
+    const [loggedOut] = await sql`DELETE FROM lobster_sessions WHERE digest=${session(req)} RETURNING owner`;
+    if (loggedOut) await audit(sql, loggedOut.owner, Ops.logout, loggedOut.owner);
     res.setHeader('Set-Cookie', set(cookie.session, '', 0));
   }
   async function redirect(req: IncomingMessage, res: ServerResponse, path: string) {
@@ -71,6 +73,7 @@ export function singleSignOn(sql: postgres.Sql, provider?: Provider) {
       SELECT ${hash(key)},owner,now()+interval '8 hours' FROM lobster_accounts
       WHERE issuer=${claims.iss} AND subject=${claims.sub} AND enabled FOR SHARE RETURNING owner`;
     if (!rows.length) return false;
+    await audit(sql, rows[0].owner, Ops.sso, rows[0].owner);
     res.setHeader('Set-Cookie', [set(cookie.session, key, 28800), set(cookie.flow, '', 0)]);
     return go('/');
   }

@@ -101,7 +101,7 @@ kubectl -n "$NS" port-forward service/lobster-web 8080:80
 - **独立调度服务 lobster-scheduler** 每两秒检查用户运行时。PostgreSQL 的 lobster_runtimes 保存用户运行时的启动编号、活动时间、下次到期时间和休眠状态。调度和唤醒通过按用户加锁协调，并发轮询跳过已有锁的用户。控制服务故障期间已在执行的任务可继续，恢复后按第一阶段规则合并补跑。
 - **用户运行时 lobster-u-用户ID** 独占 DSH、工作区、模型与 MCP 配置以及 /data 上的 SQLite。定时规则、执行记录和会话仍以各自的 SQLite 为准。受管模式关闭本地定时器，收到调度服务的内部请求后在本地事务中领取到期任务，沿用第一阶段去重和恢复机制。每个用户最多一个写入实例。
 - **Kubernetes 休眠** 默认 1800 秒无活动后缩到零，可在 platform.env 设置 IDLE_SECONDS，最小值 60。活跃请求、执行中、取消中、待核对或一分钟内到期的任务都会阻止休眠。用户请求和下次执行前约 30 秒可触发唤醒，冷启动较慢时任务可能延迟。新实例必须返回匹配的用户和新的启动编号。运行时只支持已纳入 Web 执行记录的任务，不能跟踪脱离 Agent 独立运行的外部进程。
-- **权限边界** 由管理员生成每个用户的 Deployment、Service、PVC 和入站 NetworkPolicy。控制服务只能修改清单中明确列出的 Deployment 的 scale 子资源。用户 Pod 不挂载 Kubernetes API 令牌。普通请求无法创建任意镜像、路径或 Pod。不要把控制服务的 ServiceAccount 授予用户 Pod。
+- **权限边界** 由管理员生成每个用户的 Deployment、Service、PVC 和入站 NetworkPolicy。控制服务默认只能修改清单中明确列出的 Deployment 的 scale 子资源。用户 Pod 不挂载 Kubernetes API 令牌。普通请求无法创建任意镜像、路径或 Pod。不要把控制服务的 ServiceAccount 授予用户 Pod。
 
 ## 5. 验证与迁移
 
@@ -115,3 +115,91 @@ TEST_DATABASE_URL=postgres://user:password@localhost/test npm test
 ```
 
 单用户数据不会自动迁移。迁移前停写并备份整个 /data，只将备份恢复到一个明确归属的用户卷，核对文件所有者、模型及待核对任务，再开放访问。不要把同一份带有凭据和历史记录的数据复制给多个用户。应分别备份控制数据库、各用户卷和 Secret。
+
+## 6. 企业运维后台
+
+登录页输入管理员令牌并选择「进入管理后台」。企业 SSO 从 https://ai.example.com/#admin 进入登录页。也可在对话页选择「管理中心 → 企业运维」。独立入口只访问控制服务，无需启动管理员自己的 DSH。
+
+升级前备份控制数据库和用户卷。在维护窗口内停止旧调度器，同步更新运行时、管理服务、调度器和前端，避免旧版本遗漏暂停策略。启动时自动迁移 PostgreSQL 和 SQLite。基础监控沿用原有 RBAC。可选的部署设置需要第 7 节中的额外权限。
+
+| 功能 | 操作与限制 |
+| --- | --- |
+| 运行环境 | 按名称或 ID 筛选，查看在线用户、心跳、待核对次数、成功率、定时任务数、最近 10 次执行和工具调用。后台不返回对话正文、工具参数或模型密钥。 |
+| 暂停与恢复 | 暂停该用户后续定时派发。手动执行和进行中的任务不受影响。恢复时沿用原有过期合并规则。 |
+| 容器管理 | Kubernetes 模式可休眠、唤醒和重启。休眠后访问或临近定时派发时会自动唤醒。Compose 页面不开放副本操作。 |
+| 资源 | CPU 核数和内存来自 cgroup v2，卷空间来自工作区所在文件系统，共享卷可能显示整个文件系统容量。缺失数据以横线表示。超过限额 90% 时页面提示。可按第 7 节调整 CPU 和内存上限，卷配额由存储系统配置。 |
+| 模型用量 | 汇总最近 24 小时 DSH assistant/message 上报的输入、输出 Token 和调用次数。未上报用量的调用和直接 /v1 网关请求不计入。价格按当前单价估算，不区分缓存折扣。 |
+| 审计日志 | PostgreSQL lobster_audit 记录网页登录、SSO 会话退出、账号变更、技能操作、运维操作的操作者、时间和对象，页面显示最近 100 条。令牌退出仅清理浏览器内存。近期工具调用来自用户执行记录，删除会话会清除对应明细。 |
+
+页面每 15 秒刷新。运行时采样缓存 10 秒，超过 30 秒没有心跳时会标记过期。休眠时保留上次采样。成功率和用量只统计有近期心跳的启用账号。成功率为最近 24 小时开始的成功次数除以成功和失败次数之和。历史审计与用量未自动过期，请按组织要求归档和清理。
+
+休眠或重启要求运行时可响应且没有活动请求、运行中或待核对的执行。未暂停调度且一分钟内有任务到期时也会拒绝操作。代理请求保护记录最多保留 200 秒。重启交给容器监管器拉起，操作成功表示已接受请求，请等待新的心跳。
+
+### 配置可选模型
+
+在用户运行时的 private/lobster-u-ID.env 或对应 Secret 中设置，更新后重启该用户运行时。示例单价为每百万 Token 的美元价格。
+
+```dotenv
+MODEL=primary
+MODEL_ALLOWLIST=secondary,fast
+MODEL_PRICING={"primary":{"input":1,"output":2},"secondary":{"input":0.5,"output":1}}
+```
+
+候选模型共用此用户的 MODEL_ENDPOINT 和 MODEL_API_KEY。管理员展开账号后选择模型并点击「设置模型」，后续派发和对话会使用新模型。历史快照保持不变。移除候选模型前先切换回部署默认值。默认密钥由部署环境管理。可选的在线覆盖见第 7 节。
+
+## 7. 可选的 Kubernetes 部署设置
+
+默认关闭。仅在专用命名空间启用，并限制谁能访问管理服务。将下列配置写入 private/platform.env，重新生成并应用第 3 节的清单、Secret，重启管理与调度服务。只需要配额功能时省略 ADMIN_MODEL_ENDPOINTS。
+
+```dotenv
+K8S_ADMIN_SETTINGS=true
+ADMIN_MODEL_ENDPOINTS=https://model.example.com/v1/chat/completions
+```
+
+- 生成器为管理 API 分配独立的 lobster-operator 身份，允许 patch 已列出的用户 Deployment 和 scale 子资源。配置模型地址后还允许 patch 专用的 lobster-u-ID-model Secret。调度器仍只能修改 scale。应用只发送固定字段，Kubernetes RBAC 本身不限制 patch 的字段，请评估授予 Deployment 修改权限的风险。关闭功能时切回原身份并移除旧的 RoleBinding、Role 和 ServiceAccount，普通 apply 不会自动清理旧对象。
+- 进入「企业运维 → 运行环境」，先休眠目标环境，再展开「部署设置」。可设置 CPU 500 至 16000 毫核、内存 768 至 65536 MiB。仅改变 limits，保持 requests 和 PVC 不变。若模板调整过 requests，需保证上限满足集群约束。
+- 多个模型服务地址使用英文逗号分隔，要求完整的 HTTPS 地址，以 /chat/completions 结尾，不含用户信息、查询参数或片段。每次修改都要提交新密钥。专用 Secret 覆盖基础 Secret 的两个模型字段，恢复部署凭据会清除覆盖值。管理页面、审计和 PostgreSQL 不保存密钥。确保 HTTPS 入口、Secret 静态加密及日志脱敏已配置。
+- 唤醒后检查上报的资源及实际对话。面板记录最近一次在线提交的配置，手动重发 Deployment 清单可能覆盖在线调整，请同步维护部署配置。变更失败时先核对集群实际值再重试。
+
+### Webhook 告警
+
+可选设置 private/platform.env 中的 ALERT_WEBHOOK_URL 为组织内部的 HTTPS 接收地址，更新 Secret 并重启控制服务。调度器每 30 秒检查一次。启动后两分钟内忽略心跳告警。触发条件包含超过一分钟没有心跳、待核对执行、近 24 小时失败记录及 CPU、内存或卷空间占用超过 90%。相同告警每 30 分钟最多提醒一次，条件解除、账号停用或休眠后发送 resolved。失败会重试，接收方应能处理重复事件。调度器自身中断需要集群侧独立监控。
+
+```json
+{"owner":"alice","status":"firing","reasons":["memory","review"],"at":1797206400000}
+```
+
+## 8. 自动备份与隔离恢复
+
+适用于独立命名空间、PostgreSQL 17 和支持卷快照的 Velero 部署。脚本生成清单，应用后才启动计划。备份包含数据库、用户文件和 Secret，使用加密的备份存储并限制访问。卷快照和数据库导出在不同时间执行，无法保证跨卷事务一致性。重要迁移前应另行停写并制作一致备份。
+
+```sh
+export NS=lobster-multi VELERO_NAMESPACE=velero
+node deploy/recovery.ts schedule | kubectl apply -f -
+kubectl -n "$NS" get cronjob lobster-dump
+kubectl -n "$VELERO_NAMESPACE" get schedules.velero.io
+```
+
+每天 UTC 01:00 用 pg_dump 导出控制数据库，跳过会话、临时登录状态和在途请求。文件和 SHA-256 校验值写入 lobster-dumps 卷，成功后清理超过 7 天的旧文件。默认卷容量 10 GiB。UTC 02:00 由 Velero 备份 PVC、PV 和 Secret，保留 14 天。检查 CronJob 日志中的文件名和 Velero 备份状态、实际快照数量。数据库导出失败时，较晚的卷快照可能只有前几天的导出。
+
+恢复使用全新的隔离命名空间和空数据库，先确认目标集群与存储类。以下名称和时间替换成实际备份记录。先恢复存储与 Secret，再执行数据库恢复任务，期间保持业务服务关闭。
+
+```sh
+export RESTORE_NS=lobster-drill BACKUP_NAME=lobster-lobster-multi-20261214020000
+kubectl create namespace "$RESTORE_NS"
+node deploy/recovery.ts volumes | kubectl create -f -
+kubectl -n "$VELERO_NAMESPACE" get restores.velero.io
+kubectl -n "$RESTORE_NS" get pvc
+```
+
+等待 Velero 完成并核对所有卷。将新数据库的连接串写入受保护的 private/restore.env，仅含 DATABASE_URL 一行。恢复任务拒绝已有业务表的数据库，校验失败时不执行导入。
+
+```sh
+export DUMP_FILE=platform-20261214T010000Z.dump
+kubectl -n "$RESTORE_NS" create secret generic lobster-restore-db --from-env-file=private/restore.env
+node deploy/recovery.ts database | kubectl create -f -
+kubectl -n "$RESTORE_NS" wait --for=condition=complete job/lobster-restore --timeout=1800s
+kubectl -n "$RESTORE_NS" logs job/lobster-restore
+```
+
+恢复后定时派发默认暂停。启动前**必须替换恢复出的 lobster-platform 中的原 DATABASE_URL**，并核对 OIDC、告警、模型、MCP 与令牌配置，避免连接到生产服务。确认备份后撤销的账号和凭据没有重新生效。重新生成目标环境的部署清单，在隔离网络核对每个工作区、任务记录和外部操作结果，最后逐个恢复调度。恢复演练期间不要同时启用原环境和演练环境的任务。

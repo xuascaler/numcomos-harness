@@ -45,3 +45,21 @@ h1 { margin:30vh auto 0; text-align:center; font-size:28px }
 .center input[type=checkbox] { display:inline; width:auto; margin:0 6px }
 .center .end { float:right }
 .center p { overflow-wrap:anywhere; background:#f6f6f7; position:sticky; top:0 }
+.entry { margin:auto; width:min(95%,400px); text-align:center }
+.enterprise { width:min(1040px,96vw); max-height:92dvh }
+.ops { padding:0; overflow-x:auto }
+.ops .bar,.ops .readings { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0 }
+.ops .bar input { flex:1; min-width:130px }
+.ops .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(126px,1fr)); gap:8px; margin:12px 0 }
+.ops .cards>div,.ops .readings span { padding:10px 14px; background:#f4f4f6; border-radius:12px }
+.ops .cards>div { font-size:24px; font-weight:600 }
+.ops details { margin-top:8px }
+.ops summary { font-weight:600 }
+.ops select { font:inherit; max-width:65%; padding:8px; border:1px solid #ddd; border-radius:10px }
+.ops table { width:100%; border-collapse:collapse; text-align:left }
+.ops th,.ops td { padding:10px; border-bottom:1px solid #eee; overflow-wrap:anywhere; min-width:90px }
+.ops output { color:#9e392a }
+main.standalone { max-width:1100px; display:block; overflow:auto }
+.standalone dialog.center { position:static; width:100%; max-height:none; padding:10px 0; margin:0 }
+.standalone>div { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.standalone strong { margin:0 auto 0 0 }

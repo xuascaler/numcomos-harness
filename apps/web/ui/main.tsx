@@ -10,7 +10,7 @@ import { requestKey } from './RunMonitor';
 
 const en = {
   connecting: 'Connecting to your runtime…',
-  sso: 'Enterprise SSO', token: 'Access token', login: 'Connect', logout: 'Sign out', new: 'New chat', more: 'Show more',
+  admin: 'Open admin console', chat: 'Go to chat', sso: 'Enterprise SSO', token: 'Access token', login: 'Connect', logout: 'Sign out', new: 'New chat', more: 'Show more',
   delete: 'Delete', confirm: 'Delete this chat permanently?', ask: 'How can I help?',
   send: 'Send', stop: 'Stop', error: 'Request failed. Check your connection and try again.',
   auth: 'Invalid access token', you: 'You', history: 'History',
@@ -19,7 +19,7 @@ const en = {
 };
 const zh: typeof en = {
   connecting: '正在连接你的运行环境…',
-  sso: '企业单点登录', token: '访问令牌', login: '连接', logout: '退出', new: '新对话', more: '加载更多',
+  admin: '进入管理后台', chat: '返回对话', sso: '企业单点登录', token: '访问令牌', login: '连接', logout: '退出', new: '新对话', more: '加载更多',
   delete: '删除', confirm: '永久删除此对话？', ask: '有什么可以帮你的？',
   send: '发送', stop: '停止', error: '请求失败，请检查连接后重试。',
   auth: '访问令牌无效', you: '你', history: '历史对话',
@@ -33,6 +33,8 @@ function App() {
   const [token, setToken] = useState('');
   const [connected, connect] = useState(false);
   const [agent, enable] = useState(false);
+  const [dashboard, setDashboard] = useState(false);
+  const [managed, setManaged] = useState(false);
   const [sso, setSso] = useState(false);
   const [owner, setOwner] = useState('');
   const [sessions, list] = useState<Session[]>([]);
@@ -169,14 +171,25 @@ function App() {
     await refresh();
   }
 
+  async function enter(adminOnly: boolean) {
+    const identity = await (await request(Route.identity)).json();
+    setOwner(identity.owner);
+    if (adminOnly && identity.admin) setDashboard(true);
+    else await refresh();
+  }
   useEffect(() => {
     let disposed = false;
     void fetch(Route.auth).then(async response => {
       if (!response.ok) return;
       const status = await response.json();
       if (disposed) return;
+      setManaged(true);
       setSso(status.sso);
-      if (status.authenticated) void run(() => refresh());
+      if (status.authenticated) {
+        const direct = location.hash === '#admin' || sessionStorage.getItem('admin-login') === '1';
+        sessionStorage.removeItem('admin-login');
+        void run(() => enter(direct));
+      }
     }).catch(() => {});
     return () => { disposed = true; };
     // Only restore a cookie session on page load.
@@ -184,25 +197,51 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!owner || !connected) return;
+    if (!owner || (!connected && !dashboard)) return;
     const timer = setInterval(() => {
-      if (document.querySelector('dialog.center[open]')) return;
+      if (document.querySelector('dialog.center[open][data-renew], dialog.center[open] fieldset:disabled')) return;
       void fetch(Route.identity, { headers: token ? { Authorization: 'Bearer ' + token.trim() } : {} })
         .then(async res => {
           if (res.status === 401 || (res.ok && (await res.json()).owner !== owner)) location.reload();
         }).catch(() => {});
     }, 60000);
     return () => clearInterval(timer);
-  }, [owner, connected, token]);
+  }, [owner, connected, token, dashboard]);
 
-  if (!connected) return <form className="login" onSubmit={e => {
+  async function logout() {
+    if (owner && !token) await request(Route.logout, { method: 'POST' });
+    location.reload();
+  }
+  if (dashboard && !connected) return <main className="enterprise standalone">
+    <div>{brand}<button disabled={busy} onClick={() => run(() => refresh())}>{t('chat')}</button>
+      <button disabled={busy} onClick={() => run(logout)}>{t('logout')}</button></div>
+    <em>{error}</em>
+    <Center request={request} disabled={busy} standalone />
+  </main>;
+
+  if (!connected) return <div className="entry"><form className="login" onSubmit={e => {
     e.preventDefault();
-    void run(() => refresh());
+    void run(async () => {
+      if (managed) {
+        await request(Route.signIn, { method: 'POST' });
+        return enter(false);
+      }
+      await refresh();
+    });
   }}>{brand}<input type="password" placeholder={t('token')} required value={token}
-    disabled={busy} onChange={e => setToken(e.target.value)} />
+    disabled={busy} onChange={e => { setOwner(''); setToken(e.target.value); }} />
     <button disabled={busy}>{t(busy ? 'connecting' : 'login')}</button>
-    {sso && <button type="button" disabled={busy} onClick={() => location.assign(Route.login)}>{t('sso')}</button>}
-    <em>{error}</em></form>;
+    {managed && <button type="button" disabled={busy || !token.trim()} onClick={() => run(async () => {
+      await request(Route.signIn, { method: 'POST' });
+      await enter(true);
+    })}>{t('admin')}</button>}
+    {sso && <button type="button" disabled={busy} onClick={() => {
+      if (location.hash === '#admin') sessionStorage.setItem('admin-login', '1');
+      else sessionStorage.removeItem('admin-login');
+      location.assign(Route.login);
+    }}>{t('sso')}</button>}
+    <em>{error}</em></form>
+    {owner && <Center request={request} disabled={busy} />}</div>;
 
   return <>
     <aside>{brand}{owner && <small>{owner}</small>}<button disabled={busy} onClick={() => run(() => open())}>＋ {t('new')}</button>
@@ -215,10 +254,7 @@ function App() {
       <nav>{sessions.map(s => <button key={s.id} disabled={busy} aria-current={id === s.id}
         onClick={() => run(() => open(s.id))}>{s.title}</button>)}
       {more && <button disabled={busy} onClick={() => run(() => refresh(true))}>{t('more')}</button>}</nav>
-      <button disabled={busy} onClick={() => run(async () => {
-        if (owner && !token) await request(Route.logout, { method: 'POST' });
-        location.reload();
-      })}>{t('logout')}</button>
+      <button disabled={busy} onClick={() => run(logout)}>{t('logout')}</button>
     </aside>
     <main>
       {id && <button disabled={busy} onClick={() => {

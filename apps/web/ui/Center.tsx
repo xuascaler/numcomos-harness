@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
 
 import { type Account, Management as Op, Route, type Skill } from '../contract';
+import { Operations } from './Operations';
 
 const en = {
+  ops: 'Enterprise admin',
   title: 'Management center', users: 'Users', skills: 'Shared Skills', close: 'Close', refresh: 'Refresh',
   empty: 'No published skills', label: 'Display name', enabled: 'Enabled', admin: 'Administrator',
   subject: 'OIDC subject (sub)', save: 'Save', rotate: 'Issue new token', revoke: 'Revoke access',
@@ -16,6 +18,7 @@ const en = {
   saved: 'Saved', token: 'Token active', installed: 'Installed', reserved: 'Assign a reserved account by setting its name and enabling it. Then issue a token or bind an SSO identity.',
 };
 const zh: typeof en = {
+  ops: '企业运维',
   title: '管理中心', users: '用户管理', skills: '共享 Skills', close: '关闭', refresh: '刷新',
   empty: '暂无已发布的技能', label: '显示名称', enabled: '启用', admin: '管理员',
   subject: '企业身份标识（sub）', save: '保存', rotate: '签发新令牌', revoke: '撤销令牌与会话',
@@ -30,13 +33,14 @@ const zh: typeof en = {
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 type Identity = { owner: string; admin: boolean; issuer?: string };
-type Props = { request: (path: string, init?: RequestInit) => Promise<Response>; disabled: boolean };
+type Props = { request: (path: string, init?: RequestInit) => Promise<Response>; disabled: boolean; standalone?: boolean };
 
-export function Center({ request, disabled }: Props) {
+export function Center({ request, disabled, standalone }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [me, identify] = useState<Identity>();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [ops, manage] = useState(!!standalone);
   const [users, tab] = useState(false);
   const [filter, search] = useState('');
   const [message, show] = useState('');
@@ -44,6 +48,7 @@ export function Center({ request, disabled }: Props) {
   const [renew, relogin] = useState(false);
   const [revision, update] = useState(0);
   async function load(accountsTab: boolean, payload?: object) {
+    manage(false);
     wait(true);
     show('');
     const path = accountsTab ? Route.users : Route.skills;
@@ -66,19 +71,22 @@ export function Center({ request, disabled }: Props) {
     } finally { wait(false); }
   }
   return <>
-    <button disabled={disabled} onClick={() => {
+    {!standalone && <button disabled={disabled} onClick={() => {
       dialog.current?.showModal();
       void load(false);
-    }}>{t('title')}</button>
-    <dialog className="center" ref={dialog} onCancel={event => { if (busy) event.preventDefault(); }}
-      onClose={() => { if (renew) location.reload(); show(''); setAccounts([]); setSkills([]); tab(false); }}>
+    }}>{t('title')}</button>}
+    <dialog data-renew={renew || undefined} open={standalone || undefined} className={ops ? 'center enterprise' : 'center'} ref={dialog} onCancel={event => { if (busy) event.preventDefault(); }}
+      onClose={() => { manage(false); if (renew) location.reload(); show(''); setAccounts([]); setSkills([]); tab(false); }}>
       <fieldset disabled={busy}>
-        <button className="end" onClick={() => dialog.current?.close()}>{t('close')}</button>
-        <button disabled={renew} aria-current={!users} onClick={() => load(false)}>{t('skills')}</button>
-        {me?.admin && <button disabled={renew} aria-current={users} onClick={() => load(true)}>{t('users')}</button>}
-        <button disabled={renew} onClick={() => load(users)}>{t('refresh')}</button>
+        {(!standalone || renew) && <button className="end" onClick={() => standalone ? location.reload() : dialog.current?.close()}>{t('close')}</button>}
+        {(standalone || me?.admin) && <button disabled={renew} aria-current={ops} onClick={() => {
+          show(''); manage(true);
+        }}>{t('ops')}</button>}
+        <button disabled={renew} aria-current={!ops && !users} onClick={() => load(false)}>{t('skills')}</button>
+        {(standalone || me?.admin) && <button disabled={renew} aria-current={!ops && users} onClick={() => load(true)}>{t('users')}</button>}
+        {!ops && <button disabled={renew} onClick={() => load(users)}>{t('refresh')}</button>}
         <p role="status">{message}</p>
-        {renew ? null : users ? <>
+        {renew ? null : ops && (standalone || me?.admin) ? <Operations request={request} /> : users ? <>
           <small>{t('reserved')} {me?.issuer}</small>
           {accounts.map(a => <details key={a.owner + revision}>
             <summary>{a.label ?? t('spare')} · {a.owner} {a.admin && t('admin')} · {!a.enabled ? t('off') :

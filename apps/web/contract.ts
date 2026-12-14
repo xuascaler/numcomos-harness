@@ -1,3 +1,22 @@
+export const Ops = {
+  quota: 'quota', provider: 'provider', resetProvider: 'resetProvider',
+  pause: 'pause', resume: 'resume', sleep: 'sleep', wake: 'wake', restart: 'restart', model: 'model',
+  sso: 'sso', login: 'login', logout: 'logout',
+} as const;
+export type Metrics = {
+  model: string; models: string[]; mcp: number; tasks: number; running: number; review: number;
+  done: number; failed: number; cancelled: number; memory: number | null; memoryLimit: number | null;
+  storage: number | null; capacity: number | null; cpu: number | null; cpuLimit: number | null;
+  usage: { model: string; input: number; output: number; calls: number; usd?: number }[];
+  recent: { id: string; status: string; started: number; scheduled: number; failure: string | null }[];
+  tools: { name: string; at: number }[];
+};
+export type Fleet = {
+  scalable: boolean; configurable: boolean; endpoints: string[]; webhook: boolean;
+  runtimes: { owner: string; enabled: boolean; label: string | null; online: boolean; sleeping: boolean;
+    paused: boolean; checked: string; next_due: string | null; selected: string | null; endpoint: string | null; cpu_limit: number | null; memory_limit: number | null; metrics: Metrics | null }[];
+  audit: { actor: string; action: string; target: string; at: string }[];
+};
 export const Management = {
   save: 'save', rotate: 'rotate', revoke: 'revoke', publish: 'publish',
   install: 'install', remove: 'remove', retire: 'retire',
@@ -7,6 +26,7 @@ export type Account = { owner: string; label: string | null; enabled: boolean; a
 export type Skill = { slug: string; version: string; content: string; publisher: string;
   digest: string; installed: boolean; retired: boolean };
 export const Route = {
+  ops: '/api/admin/operations', restart: '/internal/restart', signIn: '/api/auth/token',
   users: '/api/admin/users', skills: '/api/skills', auth: '/api/auth/status',
   login: '/api/auth/login', callback: '/api/auth/callback', logout: '/api/auth/logout',
   control: '/internal/runtime', identity: '/api/identity',

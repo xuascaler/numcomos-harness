@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
@@ -68,14 +69,15 @@ async function withAgent(confirmCancel = true, owner?: string) {
   let calls = 0;
   let stopped = false;
   const agent: Agent = {
-    files: new Workspace(dir), mcp: [], instructions: '', syncSkills: () => {},
+    models: [config.model, 'alternate'], files: new Workspace(dir), mcp: [], instructions: '', syncSkills: () => {},
     snapshot: { version: 'test', tools: [], skills: undefined },
     create: async () => 'native', ready: () => true, close: async () => {}, remove: async () => ({}),
     cancel: async () => { stopped = true; release(); return { accepted: true }; },
-    async *run(_native, _prompt, _signal, _request, dispatch, accept, observe) {
+    async *run(_native, _prompt, _signal, _request, dispatch, accept, observe, _context, _model, meter) {
       calls++;
       dispatch();
       accept();
+      meter?.(120, 15);
       observe('workspace_write', { name: 'run.txt', content: 'snapshot' });
       yield 'first';
       await gate;
@@ -105,6 +107,39 @@ test('managed worker accepts only its assigned account and current generation', 
   expect((await fetch(base + Route.control, { headers: current, method: 'PUT', body: '[]' })).status).toBe(200);
   expect((await fetch(base + Route.control, { headers: current, method: 'POST' })).status).toBe(200);
   expect((await fetch(base + Route.files, { headers: current })).status).toBe(200);
+});
+
+test('managed scheduling respects pause and reports usage without prompts or secrets', async () => {
+  const mock = await withAgent(true, 'alice');
+  const own = { ...headers, 'x-runtime-owner': 'alice' };
+  const boot = await (await fetch(base + Route.control, { headers: own })).json();
+  const current = { ...own, 'x-runtime-generation': boot.generation };
+  const sync = (id: string, pause: boolean) => fetch(base + Route.control, {
+    headers: { ...current, 'x-paused': pause ? '1' : '0', 'x-model-id': id }, method: 'PUT', body: '[]',
+  });
+  const tick = async () => (await fetch(base + Route.control, { headers: current, method: 'POST' })).json();
+  const db = new DatabaseSync(config.database);
+  try {
+    expect((await sync('forbidden', false)).status).toBe(409);
+    expect((await sync('alternate', true)).status).toBe(200);
+    db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,NULL)').run('t', 'sensitive', '* * * * *', 'UTC', 1, State.waiting);
+    expect((await tick()).paused).toBe(true);
+    expect(mock.calls()).toBe(0);
+    await sync('alternate', false);
+    expect((await tick()).paused).toBe(false);
+    expect((await fetch(base + Route.restart, { headers: current, method: 'POST' })).status).toBe(409);
+    mock.finish();
+    await expect.poll(() => db.prepare('SELECT status FROM task_runs').get()?.status).toBe(State.done);
+    await sync('test', true);
+    const { metrics } = await tick();
+    expect(metrics.usage).toEqual([{ model: 'alternate', input: 120, output: 15, calls: 1 }]);
+    expect(metrics.recent[0].status).toBe(State.done);
+    expect(JSON.stringify(metrics)).not.toContain('sensitive');
+    expect(JSON.stringify(metrics)).not.toContain(token);
+  } finally {
+    mock.finish();
+    db.close();
+  }
 });
 
 test('disconnect leaves the agent running and the same key replays without redispatch', async () => {

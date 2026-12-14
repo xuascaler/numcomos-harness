@@ -1,0 +1,64 @@
+import { readFileSync, statfsSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+
+import { type Metrics, Progress, State } from '../contract';
+
+function cgroup(file: string) {
+  try { return readFileSync('/sys/fs/cgroup/' + file, 'utf8').trim(); }
+  catch { return ''; }
+}
+function quantity(value?: string) {
+  return value && /^\d+$/.test(value) ? Number(value) : null;
+}
+
+export function sampler(db: DatabaseSync, root: string) {
+  const prices: Record<string, { input: number; output: number }> = JSON.parse(process.env.MODEL_PRICING || '{}');
+  if (!prices || typeof prices !== 'object' || Object.values(prices).some(rate =>
+    !rate || ![rate.input, rate.output].every(n => Number.isFinite(n) && n >= 0))) throw new Error('Invalid MODEL_PRICING');
+  let previous: { at: number; used: number } | undefined;
+  let cached: Metrics | undefined;
+  let expires = 0;
+  db.exec(`CREATE INDEX IF NOT EXISTS tool_history ON run_events(kind,seq);
+    CREATE INDEX IF NOT EXISTS recent_runs ON task_runs(started)`);
+  return (model: string, models: string[], mcp: number) => {
+    const now = Date.now();
+    if (cached && cached.model === model && now < expires) return cached;
+    const used = quantity(/^usage_usec (\d+)/m.exec(cgroup('cpu.stat'))?.[1]);
+    const [quota, period] = cgroup('cpu.max').split(' ').map(quantity);
+    const cpu = previous && used !== null && used >= previous.used && now > previous.at
+      ? (used - previous.used) / (now - previous.at) / 1000 : null;
+    if (used !== null) previous = { at: now, used };
+    let storage = null, capacity = null;
+    try {
+      const stat = statfsSync(root);
+      capacity = stat.bsize * stat.blocks;
+      storage = stat.bsize * (stat.blocks - stat.bfree);
+    } catch { /* Unavailable on some volumes. */ }
+    const since = now - 86400000;
+    const totals = db.prepare(`SELECT count(*) FILTER (WHERE status=?) AS done,
+      count(*) FILTER (WHERE status=?) AS failed, count(*) FILTER (WHERE status=?) AS cancelled
+      FROM task_runs WHERE started>=?`).get(State.done, State.failed, State.cancelled, since)!;
+    const pending = (state: string) => Number(db.prepare('SELECT count(*) AS n FROM task_runs WHERE status=?')
+      .get(state)?.n);
+    cached = {
+      model, models, mcp, storage, capacity, cpu, cpuLimit: quota && period ? quota / period : null,
+      memory: quantity(cgroup('memory.current')), memoryLimit: quantity(cgroup('memory.max')),
+      tasks: Number(db.prepare('SELECT count(*) AS n FROM tasks').get()?.n),
+      running: pending(State.running) + pending(State.cancelling), review: pending(State.review),
+      done: Number(totals.done), failed: Number(totals.failed), cancelled: Number(totals.cancelled),
+      recent: db.prepare(`SELECT id,status,started,taskId IS NOT NULL AS scheduled,failure
+        FROM task_runs ORDER BY cursor DESC LIMIT 10`).all() as Metrics['recent'],
+      tools: db.prepare('SELECT text AS name,at FROM run_events WHERE kind=? ORDER BY seq DESC LIMIT 10')
+        .all(Progress.tool) as Metrics['tools'],
+      usage: db.prepare(`SELECT model,sum(input) AS input,sum(output) AS output,count(*) AS calls
+        FROM model_usage WHERE at>=? GROUP BY model`).all(since) as Metrics['usage'],
+    };
+    for (const item of cached.usage) {
+      if (!Object.hasOwn(prices, item.model)) continue;
+      const rate = prices[item.model];
+      item.usd = (item.input * rate.input + item.output * rate.output) / 1000000;
+    }
+    expires = now + 10000;
+    return cached;
+  };
+}
