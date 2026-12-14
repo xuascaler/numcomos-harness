@@ -29,7 +29,7 @@ jobs:
           node-version: '24.x'
       # Base-branch caches can be restored by PRs targeting that branch.
       # Keep only this lockfile's downloads, without accumulated npx packages.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: downloads
         with:
           path: ${{ runner.temp }}/lobsterai-npm-cache/_cacache
