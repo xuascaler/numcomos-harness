@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "description": "Default skill configuration for LobsterAI",
+  "defaults": {
+    "docx": { "order": 10, "enabled": true, "alwaysEnabled": true },
+    "web-search": { "order": 15, "enabled": true, "alwaysEnabled": true },
+    "xlsx": { "order": 20, "enabled": true, "alwaysEnabled": true },
+    "pptx": { "order": 30, "enabled": true, "alwaysEnabled": true },
+    "pdf": { "order": 40, "enabled": true, "alwaysEnabled": true },
+    "lobsterai-image-processing": { "order": 45, "enabled": true, "alwaysEnabled": true },
+    "frontend-design": { "order": 100, "enabled": true, "alwaysEnabled": true },
+    "imap-smtp-email": { "order": 211, "enabled": true, "alwaysEnabled": true },
+    "connector-wecom": { "enabled": false },
+    "connector-feishu": { "enabled": false },
+    "connector-dingtalk": { "enabled": false },
+    "connector-github": { "enabled": false },
+    "pkulaw": { "enabled": false },
+    "baidu-drive": { "enabled": false },
+    "skill-creator": { "order": 300, "enabled": true, "alwaysEnabled": true }
+  }
+}

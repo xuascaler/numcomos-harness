@@ -1,0 +1,44 @@
+import { describe, expect, test } from 'vitest';
+
+import { CoworkSessionStatusValue } from '../../../types/cowork';
+import { parentDirectory } from '../companionTasks';
+import { CompanionMood, companionMood, type CompanionMoodInput } from './companionMood';
+
+const calm: CompanionMoodInput = {
+  status: null,
+  waiting: false,
+  unseenResult: false,
+  snoozed: false,
+  dropHover: false,
+  dropStage: false,
+};
+
+describe('companion mood', () => {
+  test('stays idle when nothing is going on', () => {
+    expect(companionMood(calm)).toBe(CompanionMood.Idle);
+  });
+
+  test('task news follows needs-input > failed > ready > running', () => {
+    const running = { ...calm, status: CoworkSessionStatusValue.Running };
+    expect(companionMood(running)).toBe(CompanionMood.Working);
+    expect(companionMood({ ...running, unseenResult: true })).toBe(CompanionMood.Done);
+    expect(companionMood({ ...calm, status: CoworkSessionStatusValue.Error, unseenResult: true })).toBe(CompanionMood.Error);
+    expect(companionMood({ ...calm, status: CoworkSessionStatusValue.Error, waiting: true })).toBe(CompanionMood.Attention);
+  });
+
+  test('an intentional file hover outranks task news, and snoozing outranks everything', () => {
+    const waiting = { ...calm, waiting: true };
+    expect(companionMood({ ...waiting, dropStage: true })).toBe(CompanionMood.Curious);
+    expect(companionMood({ ...waiting, dropHover: true })).toBe(CompanionMood.Catch);
+    expect(companionMood({ ...waiting, dropHover: true, snoozed: true })).toBe(CompanionMood.Snooze);
+  });
+});
+
+describe('task working folder', () => {
+  test('falls back to the folder of the dropped file', () => {
+    expect(parentDirectory('/Users/me/Documents/plan.docx')).toBe('/Users/me/Documents');
+    expect(parentDirectory('C:\\Users\\me\\plan.docx')).toBe('C:\\Users\\me');
+    expect(parentDirectory('C:\\plan.docx')).toBe('C:\\');
+    expect(parentDirectory('/plan.docx')).toBe('/');
+  });
+});

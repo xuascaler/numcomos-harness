@@ -1,0 +1,780 @@
+'use strict';
+
+// Build a self-contained DeepSeek Harness (dsh) runtime under
+// vendor/dsh-runtime/<target-id>, mirroring the OpenClaw runtime pipeline but
+// starting from the published npm package instead of a source checkout:
+//
+//   npm pack @deepseek-ai/dsh@<pinned> -> extract -> npm install --omit=dev
+//   (platform/arch scoped) -> bundle pinned pnpm -> apply pinned patches
+//   -> prune -> verify layout
+//
+// The pinned versions live in package.json under the "dsh" field. The result
+// is offline-complete: user machines never run npm or download anything to
+// run dsh. Installing a dsh plugin does download it, with the pnpm bundled
+// here (dsh's plugin manager requires pnpm 11+ and user machines have none).
+
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const { resolveTarCommand } = require('./dsh-tar.cjs');
+
+const LOG_TAG = '[build-dsh-runtime]';
+const BUILDER_VERSION = 4;
+
+function log(message) {
+  console.log(`${LOG_TAG} ${message}`);
+}
+
+function warn(message) {
+  console.warn(`${LOG_TAG} WARN: ${message}`);
+}
+
+function fail(message) {
+  console.error(`${LOG_TAG} ${message}`);
+  process.exit(1);
+}
+
+// Files no runtime reads. Mirrors scripts/prune-openclaw-runtime.cjs, with one
+// deliberate difference: LICENSE files stay. We redistribute this runtime, and
+// dsh is MIT — the licence text has to travel with the copies.
+const PRUNE_FILE_PATTERNS = [
+  /\.map$/i,
+  /\.d\.ts$/i,
+  /\.d\.cts$/i,
+  /\.d\.mts$/i,
+  /^readme(\.(md|txt|rst))?$/i,
+  /^changelog(\.(md|txt|rst))?$/i,
+  /^history(\.(md|txt|rst))?$/i,
+  /^authors(\.(md|txt))?$/i,
+  /^contributors(\.(md|txt))?$/i,
+  /^\.eslintrc/i,
+  /^\.prettierrc/i,
+  /^\.editorconfig$/i,
+  /^\.npmignore$/i,
+  /^\.gitignore$/i,
+  /^\.gitattributes$/i,
+  /^tsconfig(\..+)?\.json$/i,
+  /^jest\.config/i,
+  /^vitest\.config/i,
+  /^\.babelrc/i,
+  /^babel\.config/i,
+  /\.test\.\w+$/i,
+  /\.spec\.\w+$/i,
+];
+
+const PRUNE_DIR_NAMES = new Set(['test', 'tests', '__tests__', '__mocks__', '.github', 'example', 'examples', 'coverage']);
+
+// Large optional platform binaries that LobsterAI replaces with native
+// implementations (Office editors/PDF preview, speech). Keep the tiny JS
+// wrapper packages so untouched DSH manifests still resolve if loaded bare;
+// `@lobsterai/dsh-bundle` disables the corresponding Cordis rows.
+const PRUNE_HEAVY_SCOPED_PREFIXES = [
+  { scope: '@deepseek-ai', prefix: 'libreoffice-kit-' },
+];
+const PRUNE_HEAVY_UNSCOPED_PREFIXES = [
+  'sherpa-onnx-',
+];
+
+// `git apply` can report success while a patch lands somewhere unexpected, and
+// an upstream refactor can move the code a patch targets. Each patch therefore
+// declares a string that must exist afterwards, so a silent no-op fails the
+// build instead of shipping a runtime that quietly lost the fix.
+const PATCH_SENTINELS = [
+  {
+    patch: '17-continue-truncated-step.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js',
+    expect: 'return continueTruncatedStep(this, decision, message, signal);',
+    occurrences: 1,
+  },
+  {
+    patch: '17-continue-truncated-step.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js',
+    expect: 'plugin:lobsterai/passive-context',
+    occurrences: 1,
+  },
+  {
+    patch: '17-file-reference-dispose-guard.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-file-reference-local/lib/index.js',
+    expect: 'const task = Promise.resolve(fiber.dispose()).catch((error) => {',
+    occurrences: 1,
+  },
+  {
+    patch: '16-worktree-snapshot-filters.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-workspace-changes/lib/index.js',
+    expect: 'const added = await addWorkspaceFiles(git, workspace, env, pathspec, signal);',
+    occurrences: 1,
+  },
+  ...[
+    ['dsh-tool-fs', 'lobsteraiReadImage: true'],
+    ['dsh-llm', 'projectedMessages = projectRepeatedImageReads(projectedMessages)'],
+    ['dsh-token-meter', 'lobsteraiReadImage: _readImage, ...reference'],
+    ['dsh-compaction-image-offload', 'const targets = collectImageOffloadTargets(session, sourceEventSeqs, count)'],
+  ].map(([pkg, expect]) => ({
+    patch: '14-reuse-read-images.cjs',
+    file: `node_modules/@deepseek-ai/${pkg}/lib/index.js`,
+    expect,
+    occurrences: 1,
+  })),
+  ...[
+    ['dsh-workspace-changes', 'await waitForWorkspaceSnapshot(recorder.settled(), exec.signal)'],
+    ['dsh-workspace-changes', 'await waitForWorkspaceSnapshot(recorders.get(agent.session)?.stopping(turn), signal)'],
+    ['dsh-workspace-changes', 'state.onlyWorkspaceReads === true'],
+    ['dsh-tool-fs', 'defineWorkspaceReadTool({\n\t\tname: "read",'],
+    ['dsh-tool-fs', 'defineWorkspaceReadTool({\n\t\tname: "read_image",'],
+    ['dsh-tool-fs-search', 'defineWorkspaceReadTool({\n\t\tname: "glob",'],
+    ['dsh-tool-fs-search', 'defineWorkspaceReadTool({\n\t\tname: "grep",'],
+    ['dsh-tool-skill', 'defineWorkspaceReadTool({\n\t\tname: "skill",'],
+  ].map(([pkg, expect]) => ({
+    patch: '14-cancellable-workspace-waits.cjs',
+    file: `node_modules/@deepseek-ai/${pkg}/lib/index.js`,
+    expect,
+    occurrences: 1,
+  })),
+  {
+    patch: '13-edit-recovery.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-fs-local/lib/index.js',
+    expect: 'editMismatchHint(content, oldNorm)',
+    occurrences: 1,
+  },
+  {
+    patch: '13-edit-recovery.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-fs/lib/index.js',
+    expect: 'No content changed in',
+    occurrences: 1,
+  },
+  {
+    patch: '12-win32-job-no-console.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-win32-process/lib/index.js',
+    expect: '1028 | 0x08000000, environment',
+    occurrences: 1,
+  },
+  {
+    patch: '11-bind-pwsh-approval.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-pwsh/lib/index.js',
+    expect: 'lobsterai.pwshApproval.v1',
+    occurrences: 1,
+  },
+  {
+    patch: '10-bind-bash-escalation.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js',
+    expect: 'lobsterai.bashEscalationArguments.v1',
+    occurrences: 1,
+  },
+  {
+    patch: '09-attest-quiet-job-receipt.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js',
+    expect: 'plugin:lobsterai/quiet-job-receipt',
+    occurrences: 1,
+  },
+  ...['dsh-tool-skill', 'dsh-agent', 'dsh-working-directory', 'dsh-repeat-tool-reminder'].map((pkg) => ({
+    patch: '06-remote-passive-context.cjs',
+    file: 'node_modules/@deepseek-ai/' + pkg + '/lib/index.js',
+    expect: 'plugin:lobsterai/passive-context',
+    occurrences: 1,
+  })),
+  {
+    patch: '08-attest-requested-skill.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-skill/lib/index.js',
+    expect: 'plugin:lobsterai/skill-invocation',
+    occurrences: 1,
+  },
+  {
+    patch: '05-bash-approval-workdir.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js',
+    expect: 'lobsterai.bashApprovalWorkdir.v1',
+    occurrences: 1,
+  },
+  {
+    patch: '03-remote-bash-result.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js',
+    expect: 'lobsterBashExitCode: value.exitCode',
+    occurrences: 1,
+  },
+  {
+    patch: '03-remote-bash-result.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-pwsh/lib/index.js',
+    expect: 'lobsterBashExitCode: value.exitCode',
+    occurrences: 1,
+  },
+  {
+    patch: '04-question-call-id.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-tool-ask-user/lib/index.js',
+    expect: 'callId: exec.callId, signal: exec.signal',
+    occurrences: 2,
+  },
+  {
+    patch: '02-remote-waterfall-receipt.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-api-gateway/lib/index.js',
+    expect: 'Decision receipt durability unavailable',
+    occurrences: 1,
+  },
+  {
+    patch: '01-windows-sandbox-hide-console.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-sandbox-windows-acl/lib/types-CNjZgO4h.js',
+    // STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW, with SW_HIDE, at both
+    // sandboxed spawn sites — otherwise every tool run flashes a console.
+    expect: 'wShowWindow: 0,',
+    occurrences: 2,
+  },
+  {
+    // The same fix once dsh 0.1.5 moved CreateProcess into its own package;
+    // the second site now also carries every ordinary Windows subprocess.
+    patch: '01-win32-process-hide-console.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-win32-process/lib/index.js',
+    expect: 'wShowWindow: 0,',
+    occurrences: 2,
+  },
+  {
+    patch: '02-picker-electron-safe-path-read.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-host-directory-picker-native/lib/worker.cjs',
+    // koffi.view() over native memory aborts under Electron's sandboxed V8, so
+    // the picked path must come back through koffi's own string marshalling.
+    expect: '_Out_ str16 *name',
+    occurrences: 1,
+  },
+  {
+    // The require-builtin addon rejects our Electron's V8 fingerprint, so
+    // internalModules() must reach Node internals via --expose-internals.
+    patch: '01-app-boot-expose-internals-fallback.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
+    expect: '--expose-internals',
+    minOccurrences: 1,
+  },
+  {
+    patch: '01-app-boot-expose-internals-fallback.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-app-boot/lib/worker/profile-resolution-bootstrap.js',
+    expect: '--expose-internals',
+    minOccurrences: 1,
+  },
+  {
+    patch: '02-app-boot-startup-timings.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
+    expect: 'markBoot("tree-loaded");',
+    occurrences: 1,
+  },
+  {
+    patch: '03-hmr-electron-module-binding.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-hmr/lib/index.js',
+    expect: 'process.versions.electron && requireInternal("internal/test/binding")',
+    occurrences: 1,
+  },
+  {
+    patch: '04-preserve-session-images.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js',
+    expect: '// LobsterAI keeps admitted images in session history across model switches.',
+    occurrences: 1,
+  },
+  {
+    patch: '04-preserve-session-images.cjs',
+    file: 'node_modules/@deepseek-ai/dsh-llm/lib/index.js',
+    expect: 'const readonlyPath = this.fileReadPath(ref, true);',
+    occurrences: 1,
+  },
+];
+
+const TARGETS = {
+  'mac-arm64': { platform: 'darwin', arch: 'arm64' },
+  'mac-x64': { platform: 'darwin', arch: 'x64' },
+  'win-x64': { platform: 'win32', arch: 'x64' },
+  'linux-x64': { platform: 'linux', arch: 'x64' },
+};
+
+const targetId = (process.argv[2] || '').trim();
+if (!targetId || !TARGETS[targetId]) {
+  fail(`Usage: node scripts/build-dsh-runtime.cjs <${Object.keys(TARGETS).join('|')}>`);
+}
+const target = TARGETS[targetId];
+
+const rootDir = path.resolve(__dirname, '..');
+const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const dshMeta = rootPkg.dsh;
+if (!dshMeta || !dshMeta.version || !dshMeta.npm) {
+  fail('package.json is missing the "dsh" field ({ version, npm }).');
+}
+const dshVersion = dshMeta.version;
+const dshPackage = dshMeta.npm;
+// This release's Cordis plugins require the same exact Zod version. Pin it at
+// the runtime root so the plugins load a single copy during startup.
+const sharedZodVersion = dshVersion === '0.2.2-rc.5' ? '4.6.6' : null;
+// Exact pnpm release bundled for dsh's plugin manager. Keep it on the major the
+// upstream repo pins in its own packageManager field: the manager reads pnpm 11
+// settings (allowBuilds) and output formats.
+const pnpmVersion = typeof dshMeta.pnpm === 'string' ? dshMeta.pnpm.trim() : '';
+if (!/^\d+\.\d+\.\d+$/.test(pnpmVersion)) {
+  fail('package.json "dsh.pnpm" must pin an exact pnpm version (e.g. "11.28.5").');
+}
+const registry = process.env.DSH_NPM_REGISTRY || dshMeta.registry || '';
+
+const runtimeBaseDir = path.join(rootDir, 'vendor', 'dsh-runtime');
+const outDir = path.join(runtimeBaseDir, targetId);
+const buildInfoPath = path.join(outDir, 'runtime-build-info.json');
+const patchesDir = path.join(rootDir, 'scripts', 'dsh-patches', dshVersion);
+// Mirrors DSH_PNPM_PACKAGE_RELPATH in src/main/libs/dshRuntime.ts.
+const PNPM_PACKAGE_RELPATH = 'package-manager/pnpm';
+const pnpmPackageDir = path.join(outDir, ...PNPM_PACKAGE_RELPATH.split('/'));
+
+function runOrFail(command, args, options, description) {
+  // `tar` is resolved to an absolute path by the caller, so it never needs a shell.
+  const useShell = process.platform === 'win32' && (command === 'npm' || command === 'git');
+  const result = spawnSync(command, args, {
+    stdio: 'inherit',
+    shell: useShell,
+    ...options,
+  });
+  if (result.error) {
+    fail(`${description} failed to start: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    fail(`${description} exited with code ${result.status}`);
+  }
+  return result;
+}
+
+function computePatchHash() {
+  if (!fs.existsSync(patchesDir)) return 'none';
+  const patchFiles = listPatchFileNames();
+  if (patchFiles.length === 0) return 'none';
+  const hash = crypto.createHash('sha256');
+  for (const name of patchFiles) {
+    hash.update(name);
+    hash.update(fs.readFileSync(path.join(patchesDir, name)));
+  }
+  return hash.digest('hex');
+}
+
+function listPatchFileNames() {
+  if (!fs.existsSync(patchesDir)) return [];
+  return fs
+    .readdirSync(patchesDir)
+    .filter((name) => name.endsWith('.cjs'))
+    .sort();
+}
+
+function listPatchFiles() {
+  return listPatchFileNames().map((name) => path.join(patchesDir, name));
+}
+
+function isRuntimeComplete() {
+  return (
+    fs.existsSync(path.join(outDir, 'lib', 'bin.js')) &&
+    fs.existsSync(path.join(outDir, 'node_modules')) &&
+    (!sharedZodVersion || fs.existsSync(path.join(outDir, 'node_modules', 'zod', 'package.json'))) &&
+    fs.existsSync(path.join(outDir, 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist', 'index.html')) &&
+    fs.existsSync(path.join(pnpmPackageDir, 'package.json'))
+  );
+}
+
+const patchHash = computePatchHash();
+
+// Idempotency: skip the build when the pinned version, patches, and layout all
+// match, unless DSH_FORCE_BUILD=1 is set.
+if (process.env.DSH_FORCE_BUILD !== '1' && fs.existsSync(buildInfoPath)) {
+  try {
+    const info = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
+    if (
+      info.dshVersion === dshVersion &&
+      info.patchHash === patchHash &&
+      info.target === targetId &&
+      info.pnpmVersion === pnpmVersion &&
+      info.builderVersion === BUILDER_VERSION &&
+      isRuntimeComplete()
+    ) {
+      log(`Runtime ${targetId} for dsh ${dshVersion} (pnpm ${pnpmVersion}) is up to date. Set DSH_FORCE_BUILD=1 to rebuild.`);
+      process.exit(0);
+    }
+  } catch (_e) {
+    // Corrupt build info — rebuild.
+  }
+}
+
+if (target.platform !== process.platform) {
+  warn(
+    `Cross-building ${targetId} on ${process.platform}: npm install scripts (e.g. node-pty prebuild) run on the ` +
+      'host and key on process.platform, so native artifacts may be wrong. Build each platform on its own machine.'
+  );
+}
+
+log(
+  `Building dsh runtime ${targetId} (${dshPackage}@${dshVersion}, pnpm ${pnpmVersion}, ` +
+    `patches: ${patchHash === 'none' ? 'none' : patchHash.slice(0, 12)})`
+);
+
+const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-runtime-'));
+process.on('exit', () => {
+  try {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  } catch (_e) {
+    // Best-effort cleanup.
+  }
+});
+
+// [1/7] Download the published CLI package tarball. `npm pack` of a remote
+// spec only downloads; no scripts run locally.
+const packArgs = ['pack', `${dshPackage}@${dshVersion}`, '--pack-destination', stagingDir, '--loglevel=error'];
+if (registry) packArgs.push(`--registry=${registry}`);
+runOrFail('npm', packArgs, { cwd: stagingDir }, 'npm pack');
+
+const tarball = fs.readdirSync(stagingDir).find((name) => name.endsWith('.tgz'));
+if (!tarball) {
+  fail(`npm pack produced no tarball in ${stagingDir}`);
+}
+
+// [2/7] Extract. npm tarballs always wrap contents in a "package/" directory.
+runOrFail(resolveTarCommand(), ['-xzf', path.join(stagingDir, tarball), '-C', stagingDir], {}, 'tar extract');
+const extractedDir = path.join(stagingDir, 'package');
+if (!fs.existsSync(path.join(extractedDir, 'package.json'))) {
+  fail(`Extracted tarball has no package.json at ${extractedDir}`);
+}
+
+// [3/7] Lay down the runtime root and neutralize the manifest: devDependencies
+// must not resolve and the CLI package's own lifecycle scripts must never run.
+fs.rmSync(outDir, { recursive: true, force: true });
+fs.mkdirSync(runtimeBaseDir, { recursive: true });
+fs.cpSync(extractedDir, outDir, { recursive: true });
+
+const runtimePkgPath = path.join(outDir, 'package.json');
+const runtimePkg = JSON.parse(fs.readFileSync(runtimePkgPath, 'utf8'));
+delete runtimePkg.devDependencies;
+delete runtimePkg.scripts;
+if (sharedZodVersion) runtimePkg.dependencies.zod = sharedZodVersion;
+fs.writeFileSync(runtimePkgPath, `${JSON.stringify(runtimePkg, null, 2)}\n`);
+
+// [4/7] Install production dependencies scoped to the target platform/arch so
+// npm selects the matching optionalDependencies prebuilds (ripgrep, koffi,
+// landlock, require-builtin). Transitive install scripts stay enabled — the
+// node-pty prebuild/chmod steps are required.
+const installEnv = {
+  ...process.env,
+  npm_config_platform: target.platform,
+  npm_config_arch: target.arch,
+};
+if (registry) installEnv.npm_config_registry = registry;
+
+const installArgs = ['install', '--omit=dev', '--no-audit', '--no-fund', '--loglevel=error'];
+const firstInstall = spawnSync('npm', installArgs, {
+  cwd: outDir,
+  env: installEnv,
+  stdio: 'inherit',
+  shell: process.platform === 'win32',
+});
+if (firstInstall.status !== 0) {
+  warn('npm install failed; retrying with --legacy-peer-deps');
+  runOrFail('npm', [...installArgs, '--legacy-peer-deps'], { cwd: outDir, env: installEnv }, 'npm install (legacy peer deps)');
+}
+
+// [5/7] Bundle the pinned pnpm. `dsh web` started directly hands pnpm
+// operations to `pnpm` on PATH, which GUI-launched apps do not have; the app
+// passes this copy to dsh's runCli({ packageManager }) instead. pnpm publishes
+// a self-contained package with no dependencies, so the tarball is unpacked
+// whole beside node_modules (never into it: dsh's dependency graph and the
+// node_modules prune both stay untouched).
+bundlePnpm();
+
+// [6/7] Apply LobsterAI patches pinned to this dsh version. Patches target the
+// installed tree (published lib/*.js under the root or node_modules), so they
+// run after install. Each patch is a module exporting apply(runtimeRoot) — the
+// published bundles carry content-hashed filenames, and `git apply` resolves
+// diff paths against the repo root and silently skips this gitignored vendor
+// directory (exit 0, "Skipped patch").
+for (const patchFile of listPatchFiles()) {
+  const name = path.basename(patchFile);
+  let transform;
+  try {
+    transform = require(patchFile);
+  } catch (error) {
+    fail(`Patch ${name} could not be loaded: ${error.message}`);
+  }
+  if (typeof transform.apply !== 'function') {
+    fail(`Patch ${name} does not export an apply(runtimeRoot) function`);
+  }
+  try {
+    const detail = transform.apply(outDir);
+    log(`Applied ${name}: ${detail || transform.description || 'ok'}`);
+  } catch (error) {
+    fail(`Patch ${name} failed: ${error.message}`);
+  }
+}
+assertPatchesLanded();
+
+// [7/7] Prune and verify.
+const prunedHeavyPackages = pruneRuntime();
+verifyRuntimeLayout();
+
+fs.writeFileSync(
+  buildInfoPath,
+  `${JSON.stringify(
+    {
+      builtAt: new Date().toISOString(),
+      target: targetId,
+      platform: target.platform,
+      arch: target.arch,
+      npmPackage: dshPackage,
+      dshVersion,
+      pnpmVersion,
+      patchHash,
+      prunedHeavyPackages,
+      builderVersion: BUILDER_VERSION,
+    },
+    null,
+    2
+  )}\n`
+);
+log(`Done: ${path.relative(rootDir, outDir)}`);
+
+function bundlePnpm() {
+  const packDir = path.join(stagingDir, 'pnpm');
+  fs.mkdirSync(packDir, { recursive: true });
+  const args = ['pack', `pnpm@${pnpmVersion}`, '--pack-destination', packDir, '--loglevel=error'];
+  if (registry) args.push(`--registry=${registry}`);
+  runOrFail('npm', args, { cwd: packDir }, 'npm pack pnpm');
+
+  const pnpmTarball = fs.readdirSync(packDir).find((name) => name.endsWith('.tgz'));
+  if (!pnpmTarball) fail(`npm pack produced no pnpm tarball in ${packDir}`);
+  runOrFail(resolveTarCommand(), ['-xzf', path.join(packDir, pnpmTarball), '-C', packDir], {}, 'tar extract pnpm');
+
+  const extracted = path.join(packDir, 'package');
+  const manifest = JSON.parse(fs.readFileSync(path.join(extracted, 'package.json'), 'utf8'));
+  if (manifest.name !== 'pnpm' || manifest.version !== pnpmVersion) {
+    fail(`Packed ${manifest.name}@${manifest.version}, expected pnpm@${pnpmVersion}`);
+  }
+  if (manifest.dependencies && Object.keys(manifest.dependencies).length > 0) {
+    fail(`pnpm@${pnpmVersion} now declares dependencies; bundling it unpacked would leave them unresolved`);
+  }
+
+  fs.rmSync(pnpmPackageDir, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(pnpmPackageDir), { recursive: true });
+  fs.cpSync(extracted, pnpmPackageDir, { recursive: true });
+
+  // Start it once so a pnpm whose entry is missing or cannot start fails the
+  // build rather than a user's first plugin install. The cwd has no
+  // package.json above it, so no packageManager field can make pnpm switch
+  // versions over the network.
+  const entry = path.join(pnpmPackageDir, ...resolvePnpmBinRelPath(manifest).split('/'));
+  const probe = spawnSync(process.execPath, [entry, '--version'], { cwd: packDir, encoding: 'utf8' });
+  const reported = (probe.stdout || '').trim();
+  if (probe.status !== 0 || reported !== pnpmVersion) {
+    fail(`Bundled pnpm did not report ${pnpmVersion} (exit ${probe.status}, got "${reported}"): ${(probe.stderr || '').trim()}`);
+  }
+  log(`Bundled pnpm ${pnpmVersion} at ${PNPM_PACKAGE_RELPATH} (${Math.round(directorySize(pnpmPackageDir) / 1024 / 1024)} MB)`);
+}
+
+// Same rule the app applies (parseDshPnpmBinRelPath in dshRuntime.ts).
+function resolvePnpmBinRelPath(manifest) {
+  const bin = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin && manifest.bin.pnpm;
+  if (typeof bin !== 'string' || !bin) fail(`pnpm@${pnpmVersion} declares no pnpm bin entry`);
+  return bin.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function pruneGenericFiles(root) {
+  let removedBytes = 0;
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const entryPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (PRUNE_DIR_NAMES.has(entry.name.toLowerCase())) {
+          removedBytes += directorySize(entryPath);
+          fs.rmSync(entryPath, { recursive: true, force: true });
+          continue;
+        }
+        walk(entryPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (PRUNE_FILE_PATTERNS.some((pattern) => pattern.test(entry.name))) {
+        try {
+          removedBytes += fs.statSync(entryPath).size;
+          fs.rmSync(entryPath);
+        } catch {
+          // Raced with something else; skip.
+        }
+      }
+    }
+  };
+  walk(root);
+  return removedBytes;
+}
+
+function directorySize(dir) {
+  let total = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += directorySize(entryPath);
+    else if (entry.isFile()) {
+      try {
+        total += fs.statSync(entryPath).size;
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+  return total;
+}
+
+function assertPatchesLanded() {
+  const applied = new Set(listPatchFiles().map((file) => path.basename(file)));
+  for (const sentinel of PATCH_SENTINELS) {
+    if (!applied.has(sentinel.patch)) continue;
+    const filePath = path.join(outDir, ...sentinel.file.split('/'));
+    if (!fs.existsSync(filePath)) {
+      fail(`Patch ${sentinel.patch} target is missing: ${sentinel.file}`);
+    }
+    const contents = fs.readFileSync(filePath, 'utf8');
+    const found = contents.split(sentinel.expect).length - 1;
+    if (typeof sentinel.minOccurrences === 'number') {
+      if (found < sentinel.minOccurrences) {
+        fail(`Patch ${sentinel.patch} did not land: expected >= ${sentinel.minOccurrences} × "${sentinel.expect}", found ${found}`);
+      }
+    } else if (found !== sentinel.occurrences) {
+      fail(`Patch ${sentinel.patch} did not land: expected ${sentinel.occurrences} × "${sentinel.expect}", found ${found}`);
+    }
+    log(`Verified ${sentinel.patch} (${found} sites)`);
+  }
+}
+
+function pruneHeavyOptionalPackages(nodeModules) {
+  const removed = [];
+  let removedBytes = 0;
+
+  for (const { scope, prefix } of PRUNE_HEAVY_SCOPED_PREFIXES) {
+    const scopeDir = path.join(nodeModules, scope);
+    if (!fs.existsSync(scopeDir)) continue;
+    for (const entry of fs.readdirSync(scopeDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+      const entryPath = path.join(scopeDir, entry.name);
+      removedBytes += directorySize(entryPath);
+      fs.rmSync(entryPath, { recursive: true, force: true });
+      removed.push(`${scope}/${entry.name}`);
+    }
+  }
+
+  for (const entry of fs.readdirSync(nodeModules, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!PRUNE_HEAVY_UNSCOPED_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) continue;
+    const entryPath = path.join(nodeModules, entry.name);
+    removedBytes += directorySize(entryPath);
+    fs.rmSync(entryPath, { recursive: true, force: true });
+    removed.push(entry.name);
+  }
+
+  if (removed.length > 0) {
+    log(`Pruned heavy optional platform binaries (${Math.round(removedBytes / 1024 / 1024)} MB): ${removed.join(', ')}`);
+  }
+  return removed.sort();
+}
+
+function pruneRuntime() {
+  const nodeModules = path.join(outDir, 'node_modules');
+  const prunedHeavyPackages = pruneHeavyOptionalPackages(nodeModules);
+
+  // node-pty ships every platform's prebuilt binary inside one package, so a
+  // mac runtime otherwise carries ~58 MB of Windows PTY binaries.
+  const prebuildsDir = path.join(nodeModules, 'node-pty', 'prebuilds');
+  if (fs.existsSync(prebuildsDir)) {
+    const keep = `${target.platform}-${target.arch}`;
+    let removedBytes = 0;
+    for (const entry of fs.readdirSync(prebuildsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === keep) continue;
+      const entryPath = path.join(prebuildsDir, entry.name);
+      removedBytes += directorySize(entryPath);
+      fs.rmSync(entryPath, { recursive: true, force: true });
+    }
+    if (removedBytes > 0) {
+      log(`Pruned node-pty prebuilds for other platforms (${Math.round(removedBytes / 1024 / 1024)} MB, kept ${keep})`);
+    }
+  }
+
+  // Windows node-pty keeps large .pdb debug symbols beside its prebuilds.
+  if (target.platform === 'win32' && fs.existsSync(prebuildsDir)) {
+    let removedBytes = 0;
+    for (const entry of fs.readdirSync(prebuildsDir, { recursive: true })) {
+      const entryPath = path.join(prebuildsDir, String(entry));
+      if (entryPath.endsWith('.pdb') && fs.existsSync(entryPath)) {
+        removedBytes += fs.statSync(entryPath).size;
+        fs.rmSync(entryPath);
+      }
+    }
+    if (removedBytes > 0) log(`Pruned node-pty debug symbols (${Math.round(removedBytes / 1024 / 1024)} MB)`);
+  }
+
+  const genericBytes = pruneGenericFiles(nodeModules);
+  if (genericBytes > 0) log(`Pruned maps, declarations, docs, and test fixtures (${Math.round(genericBytes / 1024 / 1024)} MB)`);
+
+  // Remove broken .bin symlinks; they break codesign on macOS and tar on Windows.
+  const binDir = path.join(nodeModules, '.bin');
+  if (fs.existsSync(binDir)) {
+    for (const entry of fs.readdirSync(binDir)) {
+      const entryPath = path.join(binDir, entry);
+      try {
+        fs.statSync(entryPath);
+      } catch (_e) {
+        fs.rmSync(entryPath, { force: true });
+        log(`Removed broken .bin link: ${entry}`);
+      }
+    }
+  }
+  return prunedHeavyPackages;
+}
+
+function verifyRuntimeLayout() {
+  const mustExist = [
+    ['lib/bin.js', 'CLI entry'],
+    ['node_modules', 'dependency tree'],
+    ['node_modules/@deepseek-ai/dsh-base', 'dsh-base bundle'],
+    ['node_modules/@deepseek-ai/dsh-web-app', 'dsh-web-app bundle'],
+    ['node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html', 'web frontend static assets'],
+    [`${PNPM_PACKAGE_RELPATH}/package.json`, 'bundled pnpm'],
+  ];
+  for (const [relPath, label] of mustExist) {
+    if (!fs.existsSync(path.join(outDir, relPath))) {
+      fail(`Runtime layout check failed: missing ${label} (${relPath})`);
+    }
+  }
+
+  if (sharedZodVersion) {
+    // npm ls checks dependency and peer ranges and prints each installed location once.
+    const result = spawnSync('npm', ['ls', 'zod', '--all', '--omit=dev', '--parseable'], {
+      cwd: outDir,
+      env: installEnv,
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    });
+    if (result.status !== 0) {
+      fail(`Could not validate zod@${sharedZodVersion}: ${result.error?.message || result.stderr || result.stdout}`);
+    }
+    const locations = result.stdout.trim().split(/\r?\n/).filter(Boolean);
+    const expectedDir = path.join(outDir, 'node_modules', 'zod');
+    if (locations.length !== 1 || path.relative(expectedDir, locations[0]) !== '') {
+      fail(`Expected one shared zod@${sharedZodVersion} at ${expectedDir}, found: ${locations.join(', ') || '(none)'}`);
+    }
+    log(`Verified a single shared zod@${sharedZodVersion} in the runtime`);
+  }
+
+  // Platform binaries selected by npm_config_platform/arch. Warn-only until a
+  // real dependency change proves the expected package names wrong.
+  const ripgrepDir = path.join(outDir, 'node_modules', '@vscode');
+  const hasRipgrepPlatform =
+    fs.existsSync(ripgrepDir) && fs.readdirSync(ripgrepDir).some((name) => name.startsWith('ripgrep-'));
+  if (!hasRipgrepPlatform) {
+    warn('No @vscode/ripgrep-<platform> package found; grep/glob tools may be broken. Check optionalDependencies install.');
+  }
+
+  // macOS: node-pty needs an executable spawn-helper. Installs that skipped
+  // lifecycle scripts lose the exec bit, so restore it here.
+  if (target.platform === 'darwin') {
+    const helperPath = path.join(outDir, 'node_modules', 'node-pty', 'prebuilds', `darwin-${target.arch}`, 'spawn-helper');
+    if (fs.existsSync(helperPath)) {
+      fs.chmodSync(helperPath, 0o755);
+    } else {
+      warn(`node-pty spawn-helper not found at ${helperPath}; terminal PTY support may be broken.`);
+    }
+  }
+}
