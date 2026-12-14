@@ -1,0 +1,23 @@
+{
+  "name": "lobsterai-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && esbuild ui/main.tsx --bundle --minify --outfile=dist/app.js && esbuild api/start.ts --platform=node --format=esm --bundle --outfile=dist/server.mjs",
+    "start": "node dist/server.mjs",
+    "local": "node --env-file=.env dist/server.mjs --local-ui",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "croner": "^10.0.1",
+    "esbuild": "^0.27.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
+  }
+}

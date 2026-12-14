@@ -1,0 +1,41 @@
+* { box-sizing:border-box }
+body { margin:0; color:#242329; font:16px/1.65 system-ui,sans-serif }
+#root { display:flex; height:100dvh }
+aside,main,.login { display:flex; flex-direction:column; gap:12px; padding:22px; min-width:0 }
+aside { width:260px; background:#f6f6f7 }
+strong { display:flex; align-items:center; font-size:22px; gap:10px; margin-bottom:18px }
+img { width:36px }
+nav,section,main,textarea { flex:1; min-height:0 }
+section,nav { overflow:auto }
+main { max-width:880px; margin:auto; height:100% }
+main>button { align-self:end }
+button,input,textarea { font:inherit; border:0; padding:10px 14px; border-radius:12px; min-width:0 }
+button { cursor:pointer; background:#eeeef0; white-space:nowrap }
+button:hover,button[aria-current=true] { background:#e4e4e7 }
+button:disabled { cursor:default; opacity:.65 }
+nav button { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; text-align:left; background:none }
+form,input { border:1px solid #ddd; border-radius:20px }
+form { display:flex; padding:10px; align-items:center; box-shadow:0 6px 28px #00000009 }
+form button,aside>button:first-of-type { background:#cb402c; color:white }
+.login { width:min(95%,380px); margin:auto; align-items:stretch; padding:36px }
+article { margin:24px 0; white-space:pre-wrap; overflow-wrap:anywhere }
+small,b { font-size:14px; color:#686872 }
+textarea { resize:none }
+dialog { width:min(640px,96vw); border:0; border-radius:18px; color:inherit }
+dialog::backdrop { background:#1116 }
+fieldset { border:0; min-width:0 }
+.runs { padding:0 10px; overflow-wrap:anywhere }
+.runs article { margin:12px 0; padding:12px 0; border-top:1px solid #ddd }
+.timeline { background:#f6f6f7; border-radius:10px; padding:12px; max-height:40vh; overflow:auto }
+dialog input,dialog textarea { display:block; background:#f4f4f6; width:100%; margin:8px 0 }
+dialog button { margin:3px; max-width:100%; overflow:hidden; text-overflow:ellipsis }
+em { color:#bb3124; font-style:normal }
+h1 { margin:30vh auto 0; text-align:center; font-size:28px }
+@media(max-width:680px){
+  #root { flex-direction:column }
+  aside { width:100%; flex-direction:row; padding:8px; gap:6px }
+  aside strong,small { display:none }
+  nav { display:flex; overflow-x:auto }
+  nav button { min-width:110px }
+  main { width:100%; padding:12px }
+}

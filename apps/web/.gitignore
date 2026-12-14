@@ -1,0 +1,6 @@
+data/
+dist/
+node_modules/
+.env
+.lint.mjs
+!package-lock.json

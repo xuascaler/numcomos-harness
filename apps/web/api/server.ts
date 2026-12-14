@@ -1,0 +1,308 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import { readOpenAIChatStreamEvent, splitSseEvents } from '../../../src/main/libs/sse';
+import { COWORK_SESSION_PAGE_SIZE } from '../../../src/shared/cowork/constants';
+import { Action, type Frame, isActive, type Message, Progress, Role, Route, State } from '../contract';
+import type { Agent } from './agent';
+import { atomic, Conflict, createRuns } from './runs';
+import { createTasks } from './tasks';
+
+type Config = { database: string; token: string; model: string; endpoint: string; key: string };
+const Method = { get: 'GET', post: 'POST', delete: 'DELETE' } as const;
+const digest = (value: string) => createHash('sha256').update(value).digest();
+
+async function body(req: IncomingMessage) {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 2 ** 20) throw new RangeError();
+    parts.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(parts).toString());
+}
+
+async function* deltas(response: Response) {
+  if (!response.body) throw new Error();
+  let rest = '';
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body) {
+    const input = rest + decoder.decode(chunk, { stream: true });
+    // Preserve a CR when CRLF spans two TCP chunks.
+    const trailing = input.endsWith('\r');
+    const parsed = splitSseEvents(trailing ? input.slice(0, -1) : input);
+    rest = parsed.rest + (trailing ? '\r' : '');
+    if (rest.length > 2 ** 20) throw new Error();
+    for (const event of parsed.events) {
+      const delta = readOpenAIChatStreamEvent(event);
+      if (delta.error) throw new Error();
+      if (delta.done) return;
+      if (delta.text) yield delta.text;
+    }
+  }
+  throw new Error('Incomplete stream');
+}
+
+async function send(res: ServerResponse, frame: Frame, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!res.write(JSON.stringify(frame) + '\n')) await once(res, 'drain', { signal });
+}
+
+export function createBackend(config: Config, localUI = false, agent?: Agent) {
+  const assets = new Map<string, [string, Buffer]>();
+  if (localUI) {
+    assets.set('/', ['text/html', readFileSync('ui/index.html')]);
+    assets.set('/app.js', ['text/javascript', readFileSync('dist/app.js')]);
+    assets.set('/app.css', ['text/css', readFileSync('dist/app.css')]);
+    assets.set('/logo.png', ['image/png', readFileSync('../../public/logo.png')]);
+  }
+  if (!/^\S{32,}$/.test(config.token) || !config.key || !config.model ||
+      !/^https?:$/.test(new URL(config.endpoint).protocol)) throw new Error('Invalid server configuration');
+  const db = new DatabaseSync(config.database);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS turns (
+      seq INTEGER PRIMARY KEY, session TEXT NOT NULL, prompt TEXT NOT NULL, answer TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS session_turns ON turns(session,seq);
+    CREATE TABLE IF NOT EXISTS native_sessions (session TEXT PRIMARY KEY, native TEXT NOT NULL);
+  `);
+  const active = new Set<string>();
+  const native = (id: string) => db.prepare('SELECT native FROM native_sessions WHERE session=?').get(id)?.native;
+  const runs = createRuns(db, agent, config.model);
+  const tasks = createTasks(db, runs);
+  if (agent) {
+    runs.recover();
+    runs.resume();
+  }
+  let pending: Promise<void> | undefined;
+  const timer = agent && setInterval(() => {
+    if (!pending && agent.ready()) pending = tasks.tick().catch(() => {
+      console.error('[Web] Scheduler failed');
+    }).finally(() => { pending = undefined; });
+  }, 2000);
+  const history = (id: string, limit = -1): Message[] =>
+    db.prepare('SELECT prompt,answer FROM turns WHERE session=? ORDER BY seq DESC LIMIT ?')
+      .all(id, limit).reverse().flatMap(row => [
+        { role: Role.user, content: String(row.prompt) },
+        { role: Role.assistant, content: String(row.answer) },
+      ]);
+  let busy = 0;
+  async function follow(id: string, res: ServerResponse, signal: AbortSignal) {
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('X-Run-Id', id);
+    res.flushHeaders();
+    let after = 0;
+    while (!signal.aborted) {
+      const run = runs.get(id)!;
+      const events = runs.events(id, after);
+      for (const event of events) {
+        after = event.seq;
+        if (event.kind === Progress.text) await send(res, { text: event.text }, signal);
+      }
+      if (events.length === 100) continue;
+      if (!isActive(run.status)) {
+        await send(res, run.status === State.done ? { id: run.session } : { error: true }, signal);
+        res.end();
+        return;
+      }
+      await delay(120, undefined, { signal });
+    }
+    res.end();
+  }
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/json');
+    const reply = (status: number, value: unknown = {}) => {
+      res.writeHead(status);
+      res.end(JSON.stringify(value));
+    };
+    const { method, url = '' } = req;
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(180000)]);
+    let lock: string | undefined;
+    let counted = false;
+    try {
+      const asset = assets.get(url);
+      if (method === Method.get && asset) {
+        res.setHeader('Content-Type', asset[0]);
+        res.end(asset[1]);
+        return;
+      }
+      if (method === Method.get && url === Route.live) return reply(200);
+      if (method === Method.get && url === Route.ready) {
+        if (agent && !agent.ready()) return reply(503);
+        db.prepare('SELECT seq FROM turns LIMIT 1').get();
+        return reply(200);
+      }
+      if (!timingSafeEqual(digest(req.headers.authorization || ''), digest('Bearer ' + config.token))) {
+        return reply(401);
+      }
+      if (url === Route.agent && method === Method.get) return reply(200, {
+        enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,
+        active: db.prepare('SELECT COUNT(*) AS n FROM task_runs WHERE status IN (?,?)')
+          .get(State.running, State.cancelling)?.n,
+      });
+      const path = new URL(url, 'http://localhost');
+      const parts = path.pathname.split('/');
+      const taskId = path.pathname.startsWith(Route.tasks + '/') && parts[4] === 'runs' ? parts[3] : null;
+      const key = req.headers['idempotency-key'];
+      if (key !== undefined && (typeof key !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(key))) return reply(400);
+      if ((path.pathname === Route.runs || taskId) && method === Method.get) {
+        const cursor = Number(path.searchParams.get('cursor') ?? Number.MAX_SAFE_INTEGER);
+        if (!Number.isSafeInteger(cursor) || cursor < 1) return reply(400);
+        return reply(200, runs.page(taskId, cursor));
+      }
+      if (taskId && agent && method === Method.post) {
+        if (!key) return reply(400);
+        return reply(202, { id: tasks.manual(taskId, key) });
+      }
+      if (path.pathname.startsWith(Route.runs + '/')) {
+        const run = runs.get(parts[3]);
+        if (!run) return reply(404);
+        if (method === Method.get && parts[4] === 'files' && parts[5]) {
+          const file = db.prepare('SELECT name,content,size,digest FROM run_files WHERE runId=? AND id=?')
+            .get(run.id, parts[5]);
+          return file ? reply(200, file) : reply(404);
+        }
+        if (method === Method.get && parts[4] === Action.events) {
+          const after = Number(path.searchParams.get('after') ?? 0);
+          if (!Number.isSafeInteger(after) || after < 0) return reply(400);
+          return reply(200, { session: run.session, deleted: run.deleted, status: run.status,
+            failure: run.failure, events: runs.events(run.id, after) });
+        }
+        if (method === Method.post && agent && parts[4] === Action.cancel) {
+          runs.cancel(run);
+          return reply(202);
+        }
+        if (method === Method.post && agent && parts[4] === Action.acknowledge) {
+          runs.acknowledge(run);
+          return reply(204);
+        }
+      }
+      if (agent && url === Route.files && method === Method.get) return reply(200, agent.files.list());
+      if (agent && url.startsWith(Route.files + '?name=') && method === Method.get) {
+        return reply(200, { content: agent.files.read(new URLSearchParams(url.split('?')[1]).get('name')) });
+      }
+      if (agent && url === Route.files && (method === Method.post || method === Method.delete)) {
+        const data = await body(req);
+        if (method === Method.post) agent.files.write(data?.name, data?.content);
+        else agent.files.remove(data?.name);
+        return reply(204);
+      }
+      if (agent && url === Route.tasks) {
+        if (method === Method.get) return reply(200, tasks.list());
+        if (method === Method.post) {
+          const data = await body(req);
+          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone) });
+        }
+        if (method === Method.delete) {
+          const data = await body(req);
+          return reply(typeof data?.id === 'string' && tasks.remove(data.id) ? 204 : 409);
+        }
+      }
+      if (method === Method.get && url === Route.models) {
+        return reply(200, { object: 'list', data: [{ id: config.model, object: 'model' }] });
+      }
+      const page = /^\/api\/sessions(?:\?offset=(\d{1,8}))?$/.exec(url);
+      if (method === Method.get && page) {
+        const offset = Number(page[1] || 0);
+        const items = db.prepare(`SELECT session AS id, substr(prompt,1,48) AS title
+          FROM turns WHERE seq IN (SELECT min(seq) FROM turns GROUP BY session)
+          ORDER BY (SELECT max(seq) FROM turns t WHERE t.session=turns.session) DESC LIMIT ? OFFSET ?`)
+          .all(COWORK_SESSION_PAGE_SIZE, offset);
+        return reply(200, { items, more: items.length === COWORK_SESSION_PAGE_SIZE });
+      }
+      const id = /^\/api\/sessions\/([a-f0-9-]{36})$/.exec(url)?.[1];
+      if (id && method === Method.get) return reply(200, history(id));
+      if (id && method === Method.delete) {
+        if (active.has(id) || runs.blocked(id)) return reply(409);
+        const remote = native(id);
+        if (remote && !agent) return reply(503);
+        active.add(id);
+        lock = id;
+        if (remote) await agent!.remove(String(remote));
+        runs.erase(id);
+        return reply(204);
+      }
+      const gateway = url === Route.completions;
+      if (method !== Method.post || (!gateway && url !== Route.chat)) return reply(404);
+      if (busy >= 8) return reply(429);
+      busy++;
+      counted = true;
+      const input = await body(req);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return reply(400);
+      let payload;
+      if (gateway) {
+        if (!Array.isArray(input.messages) || input.model !== config.model) return reply(400);
+        payload = input;
+      } else {
+        if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 16000 ||
+            (input.id !== undefined && typeof input.id !== 'string')) return reply(400);
+        const session = input.id ?? randomUUID();
+        if (active.has(session)) return reply(409);
+        const messages = history(session, 20);
+        if (input.id !== undefined && !messages.length) return reply(404);
+        if (agent && (!input.id || native(session))) {
+          const run = atomic(db, () => runs.claim({ session: input.id, key, prompt: input.prompt }));
+          runs.launch(run);
+          await follow(run.id, res, signal);
+          return;
+        }
+        lock = session;
+        active.add(session);
+        if (native(session)) return reply(503);
+        messages.push({ role: Role.user, content: input.prompt });
+        payload = { model: config.model, messages, stream: true };
+      }
+      const upstream = await fetch(config.endpoint, {
+        method: Method.post, signal, redirect: 'error',
+        headers: { Authorization: 'Bearer ' + config.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!upstream.ok || !upstream.body) {
+        await upstream.body?.cancel();
+        return reply(502);
+      }
+      if (gateway) {
+        res.setHeader('Content-Type', input.stream ? 'text/event-stream' : 'application/json');
+        await pipeline(upstream.body, res, { signal });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/x-ndjson');
+      let answer = '';
+      for await (const text of deltas(upstream)) {
+        answer += text;
+        if (answer.length > 128000) throw new Error();
+        await send(res, { text }, signal);
+      }
+      signal.throwIfAborted();
+      if (!answer || !lock) throw new Error();
+      db.prepare('INSERT INTO turns(session,prompt,answer) VALUES(?,?,?)').run(lock, input.prompt, answer);
+      await send(res, { id: lock }, signal);
+      res.end();
+    } catch (error) {
+      if (res.destroyed) return;
+      if (error instanceof Conflict) return reply(409);
+      if (res.headersSent) res.end('{"error":true}\n');
+      else reply(error instanceof SyntaxError ? 400 : error instanceof RangeError ? 413 : 502);
+    } finally {
+      if (lock) active.delete(lock);
+      if (counted) busy--;
+    }
+  });
+  server.on('close', async () => {
+    clearInterval(timer);
+    await pending;
+    await runs.drain();
+    db.close();
+    await agent?.close();
+  });
+  return server;
+}
