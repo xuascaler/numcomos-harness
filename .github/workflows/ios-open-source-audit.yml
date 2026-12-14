@@ -14,7 +14,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Audit iOS files
         run: apps/ios/scripts/audit_open_source.sh
       - name: Verify the hook rejects local signing configuration
