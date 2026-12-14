@@ -13,7 +13,7 @@ import type { Agent } from './agent';
 import { atomic, Conflict, createRuns } from './runs';
 import { createTasks } from './tasks';
 
-type Config = { database: string; token: string; model: string; endpoint: string; key: string };
+type Config = { database: string; token: string; model: string; endpoint: string; key: string; owner?: string };
 const Method = { get: 'GET', post: 'POST', delete: 'DELETE' } as const;
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
@@ -76,16 +76,20 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   const native = (id: string) => db.prepare('SELECT native FROM native_sessions WHERE session=?').get(id)?.native;
   const runs = createRuns(db, agent, config.model);
   const tasks = createTasks(db, runs);
-  if (agent) {
+  let skills = '';
+  function recover() {
     runs.recover();
     runs.resume();
   }
+  if (agent && !config.owner) recover();
   let pending: Promise<void> | undefined;
-  const timer = agent && setInterval(() => {
-    if (!pending && agent.ready()) pending = tasks.tick().catch(() => {
+  const generation = randomUUID();
+  const tick = () => {
+    if (!pending && agent?.ready()) pending = tasks.tick().catch(() => {
       console.error('[Web] Scheduler failed');
     }).finally(() => { pending = undefined; });
-  }, 2000);
+  };
+  const timer = agent && !config.owner ? setInterval(tick, 2000) : undefined;
   const history = (id: string, limit = -1): Message[] =>
     db.prepare('SELECT prompt,answer FROM turns WHERE session=? ORDER BY seq DESC LIMIT ?')
       .all(id, limit).reverse().flatMap(row => [
@@ -143,6 +147,33 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       }
       if (!timingSafeEqual(digest(req.headers.authorization || ''), digest('Bearer ' + config.token))) {
         return reply(401);
+      }
+      if (config.owner) {
+        if (req.headers['x-runtime-owner'] !== config.owner) return reply(403);
+        if (url === Route.control && method === Method.get) {
+          if (!agent?.ready()) return reply(503);
+          return reply(200, { owner: config.owner, generation, skills });
+        }
+        if (req.headers['x-runtime-generation'] !== generation) return reply(409);
+        if (url === Route.control && method === 'PUT' && agent) {
+          const pins = await body(req);
+          if (!Array.isArray(pins) || pins.length > 16 || pins.some(p =>
+            typeof p?.content !== 'string' || digest(p.content).toString('hex') !== p.digest)) return reply(400);
+          agent.syncSkills(pins);
+          if (!skills) recover();
+          skills = digest(JSON.stringify(pins)).toString('hex');
+          return reply(200);
+        }
+        if (!skills) return reply(503);
+        if (url === Route.control && method === Method.post) {
+          if (!agent?.ready()) return reply(503);
+          tick();
+          const held = db.prepare('SELECT 1 FROM task_runs WHERE status IN (?,?,?) LIMIT 1')
+            .get(State.running, State.cancelling, State.review);
+          const due = db.prepare('SELECT min(due) AS n FROM tasks WHERE status NOT IN (?,?)')
+            .get(State.review, State.running)?.n;
+          return reply(200, { owner: config.owner, generation, busy: !!held || busy > 0 || active.size > 0, due });
+        }
       }
       if (url === Route.agent && method === Method.get) return reply(200, {
         enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,

@@ -39,3 +39,9 @@ h1 { margin:30vh auto 0; text-align:center; font-size:28px }
   nav button { min-width:110px }
   main { width:100%; padding:12px }
 }
+.center details { border-top:1px solid #ddd; padding:12px 0; overflow-wrap:anywhere }
+.center summary { cursor:pointer }
+.center form { display:block; margin:10px 0 }
+.center input[type=checkbox] { display:inline; width:auto; margin:0 6px }
+.center .end { float:right }
+.center p { overflow-wrap:anywhere; background:#f6f6f7; position:sticky; top:0 }

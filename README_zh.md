@@ -6,6 +6,8 @@
 
 [Web 服务端 · DSH、工作区、MCP 和定时任务的 Docker 与 Kubernetes 部署](apps/web/README.md)
 
+[多用户部署 · PostgreSQL、独立调度、用户专属 Agent Pod 与自动休眠](apps/web/MULTIUSER.md)
+
 **开源的桌面级 AI Agent，在你的电脑上把活真正干完。**
 
 用一句话描述任务，LobsterAI 会读取文件、调用工具、操作浏览器、编辑 Office 文档，<br/>

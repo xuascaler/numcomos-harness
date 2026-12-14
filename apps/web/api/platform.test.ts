@@ -1,0 +1,85 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import postgres from 'postgres';
+import { expect, test, vi } from 'vitest';
+
+import { Route } from '../contract';
+import { platform } from './platform';
+import { authenticate, hash, owners } from './tenants';
+
+const token = 'a'.repeat(40);
+const owner = { id: 'owner1', loginHash: hash(token), workerToken: 'w'.repeat(40) };
+const users = owners(JSON.stringify([owner]));
+
+test('only tenant credentials authenticate and names and secrets cannot collide', () => {
+  expect(authenticate(users, 'Bearer ' + token)).toEqual(owner);
+  expect(authenticate(users, 'Bearer ' + owner.workerToken)).toBeUndefined();
+  expect(authenticate(users, 'Bearer ' + token + 'x')).toBeUndefined();
+  for (const id of ['../other', 'bad.name', 'User', '']) {
+    expect(() => owners(JSON.stringify([{ ...owner, id }]))).toThrow();
+  }
+  expect(() => owners(JSON.stringify([owner, { ...owner, id: 'owner2' }]))).toThrow();
+  expect(() => owners(JSON.stringify([{ ...owner, workerToken: token }]))).toThrow();
+});
+
+const connection = process.env.TEST_DATABASE_URL;
+test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes and scheduled wake', async () => {
+  const sql = postgres(connection!);
+  const tenant = { ...owner, id: 'test' + Date.now() };
+  let generation = 'boot1', busy = true, calls = 0;
+  const due = Date.now() + 600000;
+  const worker = createServer(async (req, res) => {
+    expect(req.headers.authorization).toBe('Bearer ' + owner.workerToken);
+    expect(req.headers['x-runtime-owner']).toBe(tenant.id);
+    if (req.method === 'POST') calls++;
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    res.end(JSON.stringify({ owner: tenant.id, generation, busy, due, body }));
+  });
+  worker.listen(0, '127.0.0.1');
+  await once(worker, 'listening');
+  const address = () => 'http://127.0.0.1:' + (worker.address() as AddressInfo).port;
+  const scale = vi.fn(async (_id: string, replicas: 0 | 1) => {
+    if (replicas === 1) generation = 'boot2';
+  });
+  const manager = await platform({ users: [tenant], database: connection!, idleMs: 60000, scale, address });
+  try {
+    await Promise.all([manager.tick(tenant), manager.tick(tenant)]);
+    expect(calls).toBe(1);
+    await sql`UPDATE lobster_runtimes SET last_active=0,checked=0 WHERE owner=${tenant.id}`;
+    await manager.tick(tenant);
+    expect(scale).not.toHaveBeenCalled();
+    busy = false;
+    await sql`UPDATE lobster_runtimes SET last_active=0,checked=0 WHERE owner=${tenant.id}`;
+    await manager.tick(tenant);
+    expect(scale).toHaveBeenCalledWith(tenant.id, 0);
+    await sql`UPDATE lobster_runtimes SET checked=0 WHERE owner=${tenant.id}`;
+    await manager.tick(tenant);
+    expect(calls).toBe(3);
+    await sql`UPDATE lobster_runtimes SET next_due=1 WHERE owner=${tenant.id}`;
+    await manager.tick(tenant);
+    expect(scale).toHaveBeenCalledWith(tenant.id, 1);
+    expect(calls).toBe(4);
+    const [row] = await sql`SELECT * FROM lobster_runtimes WHERE owner=${tenant.id}`;
+    expect(row.generation).toBe('boot2');
+    expect(row.sleeping).toBe(false);
+    manager.server.listen(0, '127.0.0.1');
+    await once(manager.server, 'listening');
+    const base = 'http://127.0.0.1:' + (manager.server.address() as AddressInfo).port;
+    const headers = { authorization: 'Bearer ' + token };
+    expect((await fetch(base + Route.control, { headers })).status).toBe(404);
+    expect((await fetch(base + Route.agent)).status).toBe(401);
+    expect((await (await fetch(base + Route.agent, { headers })).json()).owner).toBe(tenant.id);
+    const body = JSON.stringify({ id: 'task' });
+    const result = await fetch(base + Route.tasks, { headers, body, method: 'DELETE' });
+    expect((await result.json()).body).toBe(body);
+  } finally {
+    worker.close();
+    manager.server.close();
+    await manager.close();
+    await sql`DELETE FROM lobster_runtimes WHERE owner=${tenant.id}`;
+    await sql.end();
+  }
+}, 20000);

@@ -1,4 +1,15 @@
+export const Management = {
+  save: 'save', rotate: 'rotate', revoke: 'revoke', publish: 'publish',
+  install: 'install', remove: 'remove', retire: 'retire',
+} as const;
+export type Account = { owner: string; label: string | null; enabled: boolean; admin: boolean;
+  subject: string | null; issuer: string | null; seen: string | null; token: boolean };
+export type Skill = { slug: string; version: string; content: string; publisher: string;
+  digest: string; installed: boolean; retired: boolean };
 export const Route = {
+  users: '/api/admin/users', skills: '/api/skills', auth: '/api/auth/status',
+  login: '/api/auth/login', callback: '/api/auth/callback', logout: '/api/auth/logout',
+  control: '/internal/runtime', identity: '/api/identity',
   runs: '/api/runs',
   files: '/api/files', tasks: '/api/tasks', agent: '/api/agent',
   sessions: '/api/sessions', chat: '/api/chat', models: '/v1/models',

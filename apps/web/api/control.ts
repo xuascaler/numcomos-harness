@@ -1,0 +1,53 @@
+import { createServer } from 'node:http';
+import { setTimeout as wait } from 'node:timers/promises';
+
+import { Route } from '../contract';
+import { scaleDeployment } from './kubernetes';
+import { platform } from './platform';
+import { owners } from './tenants';
+
+const env = process.env;
+const ids = (value?: string) => value?.split(',').map(id => id.trim()).filter(Boolean) ?? [];
+const users = owners(env.PLATFORM_USERS ?? '[]');
+async function connect() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await platform({
+        users, admins: ids(env.PLATFORM_ADMINS), reserved: ids(env.RESERVED_RUNTIMES),
+        oidc: env.OIDC_ISSUER || env.OIDC_CLIENT_ID || env.OIDC_CLIENT_SECRET ? {
+          issuer: env.OIDC_ISSUER ?? '', origin: env.PUBLIC_ORIGIN ?? '',
+          client: env.OIDC_CLIENT_ID ?? '', secret: env.OIDC_CLIENT_SECRET ?? '',
+        } : undefined,
+        database: env.DATABASE_URL ?? '', idleMs: Number(env.IDLE_SECONDS ?? 1800) * 1000,
+        scale: env.KUBERNETES_SERVICE_HOST ? scaleDeployment : undefined,
+      });
+    } catch {
+      if (attempt >= 10) throw new Error('Platform initialization failed, check PostgreSQL and configuration');
+      console.warn('[Platform] Waiting for database initialization');
+      await wait(2000);
+    }
+  }
+}
+const control = await connect();
+const scheduler = process.argv.includes('--scheduler');
+const running = new Set<string>();
+let heartbeat = Date.now();
+function poll() {
+  heartbeat = Date.now();
+  for (const user of users) {
+    if (running.has(user.id)) continue;
+    running.add(user.id);
+    void control.tick(user).catch(() => console.error('[Scheduler] Runtime check failed', user.id))
+      .finally(() => running.delete(user.id));
+  }
+}
+const server = scheduler ? createServer((req, res) => {
+  res.writeHead(req.url === Route.live && Date.now() - heartbeat < 30000 ? 200 : 503);
+  res.end();
+}) : control.server;
+const timer = scheduler ? setInterval(poll, 2000) : undefined;
+server.listen(8080, '0.0.0.0');
+process.once('SIGTERM', () => {
+  clearInterval(timer);
+  server.close(() => { void control.close(); });
+});

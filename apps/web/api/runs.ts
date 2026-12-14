@@ -18,7 +18,7 @@ export function atomic<T>(db: DatabaseSync, operation: () => T) {
   }
 }
 
-type Runtime = Pick<Agent, 'create' | 'run' | 'ready' | 'cancel' | 'snapshot'>;
+type Runtime = Pick<Agent, 'create' | 'run' | 'ready' | 'cancel' | 'snapshot'> & Partial<Pick<Agent, 'instructions'>>;
 type Entry = Run & { dispatched: number; answer: string | null };
 type Input = { prompt: string; taskId?: string; session?: string; key?: string; scheduledAt?: number };
 
@@ -111,6 +111,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     };
     try {
       if (!agent?.ready()) throw new Error();
+      const instructions = agent.instructions;
       const existing = db.prepare('SELECT native FROM native_sessions WHERE session=?').get(session);
       const native = existing ? String(existing.native) : await agent.create();
       signal.throwIfAborted();
@@ -132,7 +133,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
               .run(fileId, id, file.name, file.content, digest, size);
             event(id, Progress.artifact, JSON.stringify({ fileId, name: file.name, size, digest }));
           });
-        });
+        }, instructions);
       for await (const text of stream) {
         signal.throwIfAborted();
         answer += text;

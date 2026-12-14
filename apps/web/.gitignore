@@ -1,4 +1,7 @@
 data/
+private/
+compose.multi.yaml
+cluster.multi.yaml
 dist/
 node_modules/
 .env

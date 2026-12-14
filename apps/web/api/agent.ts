@@ -61,8 +61,15 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
     throw new Error('MCP sync failed');
   }
 
+  let instructions = '';
+  let skills: string[] | undefined;
+  function syncSkills(pins: { slug: string; version: string; digest: string; content: string }[]) {
+    skills = pins.length ? pins.map(p => p.slug + '@' + p.version + ':' + p.digest) : undefined;
+    instructions = pins.map(p => '\n\n## ' + p.slug + ' @ ' + p.version + '\n' + p.content).join('');
+  }
+
   async function* run(sessionId: string, prompt: string, signal: AbortSignal,
-    requestId: string, dispatch: () => void, accepted: () => void, observe: ToolObserver) {
+    requestId: string, dispatch: () => void, accepted: () => void, observe: ToolObserver, context = instructions) {
     const client = host.getClient();
     const controller = new AbortController();
     const stop = () => { void client.cancelSession(sessionId).catch(() => undefined); };
@@ -72,7 +79,7 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
       await host.bindSessionContext({
         sessionId, workspaceDir: files.root, permissionPreset: DshPermissionPreset.WorkspaceWrite,
         requestId, userQuestionsDisabled: true, memoryEnabled: false,
-        customSystemPrompt: 'Use workspace_list, workspace_read and workspace_write for server files. Shell is disabled.',
+        customSystemPrompt: 'Use workspace_list, workspace_read and workspace_write for server files. Shell is disabled.' + context,
       });
       await client.selectModel({ sessionId, provider, model });
       const stream = client.followSession<Frame>({
@@ -105,7 +112,8 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
     }
   }
   return {
-    snapshot: { version: host.getStatus().runtimeVersion, tools: [...allowed, ...approvedMcp].sort() },
+    syncSkills, get instructions() { return instructions; },
+    get snapshot() { return { version: host.getStatus().runtimeVersion, tools: [...allowed, ...approvedMcp].sort(), ...(skills && { skills }) }; },
     cancel: (id: string) => host.getClient().cancelSession(id),
     files, run, ready: () => host.isReady(), close: () => host.stop(),
     mcp: servers.map(({ name, transport, enabled }) => ({ name, transport, enabled: enabled !== false })),

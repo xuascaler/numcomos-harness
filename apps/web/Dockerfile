@@ -15,6 +15,12 @@ COPY apps/web/ui ./ui
 COPY src /repo/src
 RUN npm run build
 
+FROM node:24-bookworm-slim AS control
+COPY --from=build /repo/apps/web/dist/control.mjs /app/control.mjs
+USER node
+EXPOSE 8080
+ENTRYPOINT ["node","/app/control.mjs"]
+
 FROM node:24-bookworm-slim AS backend
 ENV HOST=0.0.0.0 DATA_DIR=/data DSH_RUNTIME=/opt/dsh HOME=/data
 RUN mkdir /data && chown node:node /data

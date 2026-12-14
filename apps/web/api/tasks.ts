@@ -27,7 +27,7 @@ export function createTasks(db: DatabaseSync, runs: Runs) {
   async function tick() {
     runs.resume();
     const run = atomic(db, () => {
-      if (db.prepare('SELECT 1 FROM task_runs WHERE taskId IS NOT NULL AND status IN (?,?)')
+      if (db.prepare('SELECT 1 FROM task_runs WHERE taskId IS NOT NULL AND status IN (?,?) AND answer IS NULL')
         .get(State.running, State.cancelling)) return;
       const row = db.prepare('SELECT * FROM tasks WHERE due<=? AND status NOT IN (?,?) ORDER BY due LIMIT 1')
         .get(Date.now(), State.review, State.running);

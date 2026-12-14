@@ -5,9 +5,14 @@ import { startAgent } from './agent';
 import { createBackend } from './server';
 
 const env = process.env;
+// PID 1 must handle SIGTERM even while DSH is still booting.
+let stopping = false;
+let shutdown = () => { stopping = true; };
+process.once('SIGTERM', () => shutdown());
 const dir = resolve(env.DATA_DIR || './data');
 mkdirSync(dir, { recursive: true });
 const config = {
+  owner: env.RUNTIME_OWNER,
   database: join(dir, 'web.sqlite'),
   token: env.WEB_TOKEN || '',
   model: env.MODEL || '',
@@ -19,6 +24,10 @@ const agent = env.DSH_RUNTIME ? await startAgent(dir, env.DSH_RUNTIME, config.en
     console.error('[Web] DSH startup failed', error.name);
     process.exit(1);
   }) : undefined;
-const server = createBackend(config, process.argv.includes('--local-ui'), agent);
-server.listen(Number(env.PORT || 8080), env.HOST || '127.0.0.1');
-process.once('SIGTERM', () => server.close());
+if (stopping) {
+  await agent?.close();
+} else {
+  const server = createBackend(config, process.argv.includes('--local-ui'), agent);
+  shutdown = () => { server.close(); };
+  server.listen(Number(env.PORT || 8080), env.HOST || '127.0.0.1');
+}

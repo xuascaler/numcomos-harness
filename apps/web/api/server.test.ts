@@ -61,14 +61,15 @@ const post = (data: unknown, path: string = Route.chat) =>
   fetch(base + path, { method: 'POST', headers, body: JSON.stringify(data) });
 const get = async (path: string) => (await fetch(base + path, { headers })).json();
 
-async function withAgent(confirmCancel = true) {
+async function withAgent(confirmCancel = true, owner?: string) {
   await close(api);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let calls = 0;
   let stopped = false;
   const agent: Agent = {
-    files: new Workspace(dir), mcp: [], snapshot: { version: 'test', tools: [] },
+    files: new Workspace(dir), mcp: [], instructions: '', syncSkills: () => {},
+    snapshot: { version: 'test', tools: [], skills: undefined },
     create: async () => 'native', ready: () => true, close: async () => {}, remove: async () => ({}),
     cancel: async () => { stopped = true; release(); return { accepted: true }; },
     async *run(_native, _prompt, _signal, _request, dispatch, accept, observe) {
@@ -83,12 +84,28 @@ async function withAgent(confirmCancel = true) {
       yield 'second';
     },
   };
-  base = await listen(api = createBackend(config, false, agent));
+  base = await listen(api = createBackend({ ...config, owner }, false, agent));
   const start = () => fetch(base + Route.chat, {
     method: 'POST', headers: { ...headers, 'Idempotency-Key': 'chat-key' }, body: JSON.stringify({ prompt: 'hi' }),
   });
   return { start, calls: () => calls, finish: release };
 }
+
+test('managed worker accepts only its assigned account and current generation', async () => {
+  await withAgent(true, 'alice');
+  const own = { ...headers, 'x-runtime-owner': 'alice' };
+  expect((await fetch(base + Route.control, { headers })).status).toBe(403);
+  const boot = await (await fetch(base + Route.control, { headers: own })).json();
+  expect(boot.owner).toBe('alice');
+  const current = { ...own, 'x-runtime-generation': boot.generation };
+  const wrong = { ...current, 'x-runtime-owner': 'bob' };
+  expect((await fetch(base + Route.files, { headers: wrong })).status).toBe(403);
+  const stale = { ...own, 'x-runtime-generation': 'previous' };
+  expect((await fetch(base + Route.control, { headers: stale, method: 'POST' })).status).toBe(409);
+  expect((await fetch(base + Route.control, { headers: current, method: 'PUT', body: '[]' })).status).toBe(200);
+  expect((await fetch(base + Route.control, { headers: current, method: 'POST' })).status).toBe(200);
+  expect((await fetch(base + Route.files, { headers: current })).status).toBe(200);
+});
 
 test('disconnect leaves the agent running and the same key replays without redispatch', async () => {
   const mock = await withAgent();

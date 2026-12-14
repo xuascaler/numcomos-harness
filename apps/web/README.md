@@ -1,5 +1,7 @@
 # LobsterAI Web 服务端
 
+需要多个用户独立登录、独立 Agent 工作区和定时唤醒时，使用[多用户部署指南](MULTIUSER.md)。本页介绍原有单用户模式。
+
 支持在 Linux 上分别部署 React 静态前端和 Node.js 24 后端。前端由 Nginx 托管，浏览器同源请求经 Nginx 转发到 lobster-api。后端复用桌面项目的 SSE 解析器和会话分页大小，调用兼容 OpenAI Chat Completions 的模型服务。
 
 Docker 后端使用仓库固定的 Linux x64 DSH、补丁和 LobsterAI Host Bundle。Node 通过 DshHostManager 启动本地子进程，同步模型、工作区工具和 MCP，再通过 Typert 执行交互与定时会话。DSH 仅监听容器回环地址。运行期间无需开启桌面应用。

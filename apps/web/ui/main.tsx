@@ -4,11 +4,13 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { Action, type Frame, isActive, type Message, Progress, Role, Route, type RunEvent, type Session, State } from '../contract';
+import { Center } from './Center';
 import { Console } from './Console';
 import { requestKey } from './RunMonitor';
 
 const en = {
-  token: 'Access token', login: 'Connect', logout: 'Sign out', new: 'New chat', more: 'Show more',
+  connecting: 'Connecting to your runtime…',
+  sso: 'Enterprise SSO', token: 'Access token', login: 'Connect', logout: 'Sign out', new: 'New chat', more: 'Show more',
   delete: 'Delete', confirm: 'Delete this chat permanently?', ask: 'How can I help?',
   send: 'Send', stop: 'Stop', error: 'Request failed. Check your connection and try again.',
   auth: 'Invalid access token', you: 'You', history: 'History',
@@ -16,7 +18,8 @@ const en = {
   reconnect: 'Connection lost. Recovering progress…',
 };
 const zh: typeof en = {
-  token: '访问令牌', login: '连接', logout: '退出', new: '新对话', more: '加载更多',
+  connecting: '正在连接你的运行环境…',
+  sso: '企业单点登录', token: '访问令牌', login: '连接', logout: '退出', new: '新对话', more: '加载更多',
   delete: '删除', confirm: '永久删除此对话？', ask: '有什么可以帮你的？',
   send: '发送', stop: '停止', error: '请求失败，请检查连接后重试。',
   auth: '访问令牌无效', you: '你', history: '历史对话',
@@ -30,6 +33,8 @@ function App() {
   const [token, setToken] = useState('');
   const [connected, connect] = useState(false);
   const [agent, enable] = useState(false);
+  const [sso, setSso] = useState(false);
+  const [owner, setOwner] = useState('');
   const [sessions, list] = useState<Session[]>([]);
   const [more, setMore] = useState(false);
   const [messages, show] = useState<Message[]>([]);
@@ -58,9 +63,11 @@ function App() {
 
   async function request(path: string, init?: RequestInit) {
     const res = await fetch(path, { ...init, headers: {
-      Authorization: 'Bearer ' + token.trim(), 'Content-Type': 'application/json', ...init?.headers,
+      ...(owner && { 'X-Lobster-Account': owner }), ...(token.trim() && { Authorization: 'Bearer ' + token.trim() }), 'X-Lobster': '1', 'Content-Type': 'application/json', ...init?.headers,
     } });
     if (!res.ok) throw res;
+    const account = res.headers.get('x-lobster-owner');
+    if (account) setOwner(account);
     return res;
   }
 
@@ -162,23 +169,56 @@ function App() {
     await refresh();
   }
 
+  useEffect(() => {
+    let disposed = false;
+    void fetch(Route.auth).then(async response => {
+      if (!response.ok) return;
+      const status = await response.json();
+      if (disposed) return;
+      setSso(status.sso);
+      if (status.authenticated) void run(() => refresh());
+    }).catch(() => {});
+    return () => { disposed = true; };
+    // Only restore a cookie session on page load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!owner || !connected) return;
+    const timer = setInterval(() => {
+      if (document.querySelector('dialog.center[open]')) return;
+      void fetch(Route.identity, { headers: token ? { Authorization: 'Bearer ' + token.trim() } : {} })
+        .then(async res => {
+          if (res.status === 401 || (res.ok && (await res.json()).owner !== owner)) location.reload();
+        }).catch(() => {});
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [owner, connected, token]);
+
   if (!connected) return <form className="login" onSubmit={e => {
     e.preventDefault();
     void run(() => refresh());
   }}>{brand}<input type="password" placeholder={t('token')} required value={token}
-    onChange={e => setToken(e.target.value)} /><button disabled={busy}>{t('login')}</button><em>{error}</em></form>;
+    disabled={busy} onChange={e => setToken(e.target.value)} />
+    <button disabled={busy}>{t(busy ? 'connecting' : 'login')}</button>
+    {sso && <button type="button" disabled={busy} onClick={() => location.assign(Route.login)}>{t('sso')}</button>}
+    <em>{error}</em></form>;
 
   return <>
-    <aside>{brand}<button disabled={busy} onClick={() => run(() => open())}>＋ {t('new')}</button>
+    <aside>{brand}{owner && <small>{owner}</small>}<button disabled={busy} onClick={() => run(() => open())}>＋ {t('new')}</button>
       {agent && <Console request={request} disabled={busy} view={next => run(async () => {
         await refresh();
         await open(next);
       })} />}
+      {owner && <Center request={request} disabled={busy} />}
       <small>{t('history')}</small>
       <nav>{sessions.map(s => <button key={s.id} disabled={busy} aria-current={id === s.id}
         onClick={() => run(() => open(s.id))}>{s.title}</button>)}
       {more && <button disabled={busy} onClick={() => run(() => refresh(true))}>{t('more')}</button>}</nav>
-      <button disabled={busy} onClick={() => location.reload()}>{t('logout')}</button>
+      <button disabled={busy} onClick={() => run(async () => {
+        if (owner && !token) await request(Route.logout, { method: 'POST' });
+        location.reload();
+      })}>{t('logout')}</button>
     </aside>
     <main>
       {id && <button disabled={busy} onClick={() => {
