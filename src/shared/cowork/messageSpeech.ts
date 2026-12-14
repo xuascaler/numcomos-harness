@@ -15,6 +15,8 @@ export interface MessageSpeechRequest {
 }
 
 export interface MessageSpeechBridge {
+  /** A local speech engine plays its own audio and does not require an account. */
+  readonly localPlayback?: boolean;
   start(request: MessageSpeechRequest): Promise<LanguageToolResult>;
   stop(requestId: string): Promise<void>;
   onEvent(callback: (event: LanguageToolEvent) => void): () => void;

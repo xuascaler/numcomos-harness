@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import type { Artifact } from '@/types/artifact';
 
+import { sanitizePreview } from '../../../web/advancedPreview';
+
 interface HtmlRendererProps {
   artifact: Artifact;
 }
@@ -24,6 +26,9 @@ function injectHashNavInterceptor(html: string): string {
 const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) => {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const contentVersion = artifact.contentVersion ?? artifact.content;
+  const blobRevision = web ? contentVersion : undefined;
   const sessionIdRef = useRef<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
@@ -35,7 +40,10 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
     const setupSession = async () => {
       try {
         const result = await window.electron.artifact.createPreviewSession(artifact.filePath!);
-        if (cancelled) return;
+        if (cancelled) {
+          if (result.sessionId) void window.electron.artifact.destroyPreviewSession(result.sessionId);
+          return;
+        }
         if (result.success && result.url && result.sessionId) {
           sessionIdRef.current = result.sessionId;
           setPreviewUrl(result.url);
@@ -59,13 +67,12 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
         sessionIdRef.current = null;
       }
     };
-  }, [artifact.filePath]);
+  }, [artifact.filePath, blobRevision]);
 
   // Reload iframe when file content changes (triggered by file watcher)
-  const contentVersion = artifact.contentVersion ?? artifact.content;
   const prevContentRef = useRef(contentVersion);
   useEffect(() => {
-    if (prevContentRef.current === contentVersion) return;
+    if (web || prevContentRef.current === contentVersion) return;
     prevContentRef.current = contentVersion;
     if (!iframeRef.current) return;
     try {
@@ -78,7 +85,7 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
         iframeRef.current.src = url.toString();
       }
     }
-  }, [contentVersion, previewUrl]);
+  }, [contentVersion, previewUrl, web]);
 
   if (error) {
     return (
@@ -99,6 +106,7 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
   return (
     <iframe
       ref={iframeRef}
+      sandbox={web ? '' : undefined}
       src={previewUrl}
       className="w-full h-full border-0"
       title={artifact.title}
@@ -119,12 +127,13 @@ const InlineHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) => {
     );
   }
 
-  const finalHtml = injectHashNavInterceptor(html);
+  const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const finalHtml = web ? sanitizePreview(html) : injectHashNavInterceptor(html);
   return (
     <iframe
       srcDoc={finalHtml}
       className="w-full h-full border-0"
-      sandbox="allow-scripts"
+      sandbox={web ? '' : 'allow-scripts'}
       title={artifact.title}
     />
   );

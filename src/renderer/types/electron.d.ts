@@ -1019,7 +1019,7 @@ interface IElectronAPI {
     onDraftChunk?: (callback: (chunk: AgentDraftStreamChunk) => void) => () => void;
     presets: () => Promise<PresetAgent[]>;
     presetTemplates: () => Promise<PresetAgent[]>;
-    expertCatalog: () => Promise<ExpertCatalog>;
+    expertCatalog: (open?: boolean) => Promise<ExpertCatalog>;
     upgradePreset: (agentId: string, revision: number) => Promise<ExpertUpgradeStatus>;
     dismissPresetUpdate: (agentId: string, revision: number) => Promise<boolean>;
     isExpertBusy: (agentId: string) => Promise<boolean>;
@@ -1029,6 +1029,7 @@ interface IElectronAPI {
   };
   api: {
     fetch: (options: {
+      provider?: string;
       url: string;
       method: string;
       headers: Record<string, string>;

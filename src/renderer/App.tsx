@@ -58,6 +58,7 @@ import OwnershipHost from './components/ownership/OwnershipHost';
 import { ScheduledTasksView } from './components/scheduledTasks';
 import Settings, { type SettingsOpenOptions } from './components/Settings';
 import { SettingsTabId } from './components/settings/settingsTabs';
+import { listenForWebModelSettings } from './components/settings/webModelNavigation';
 import Sidebar from './components/Sidebar';
 import { SkillsAndConnectorsView, SkillsConnectorsSection } from './components/skillsAndConnectors';
 import SkinBackdrop, { SkinBackdropVariant } from './components/skin/SkinBackdrop';
@@ -765,6 +766,11 @@ const App: React.FC = () => {
     }));
     setShowSettings(true);
   }, []);
+
+  useEffect(() => {
+    if (!isInitialized || isAuthGateRestricted || privacyAgreed === null) return;
+    return listenForWebModelSettings(() => handleShowSettings({ initialTab: SettingsTabId.Model }));
+  }, [handleShowSettings, isInitialized, isAuthGateRestricted, privacyAgreed]);
 
   const handleShowSkills = useCallback(() => {
     setMainView(MainView.Skills);

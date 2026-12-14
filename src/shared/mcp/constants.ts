@@ -42,6 +42,8 @@ export const McpManagedConnection = {
 } as const;
 export type McpManagedConnection = typeof McpManagedConnection[keyof typeof McpManagedConnection];
 
+export const PUBLIC_MCP_MARKETPLACE_URL = 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/mcp-marketplace';
+
 export const McpMarketplaceSource = {
   Remote: 'remote',
   LocalFile: 'local-file',

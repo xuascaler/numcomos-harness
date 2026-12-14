@@ -1,3 +1,5 @@
+export const PUBLIC_SKILL_STORE_URL = 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/skill-store';
+
 export const SkillIpcChannel = {
   SetEnabled: 'skills:setEnabled',
 } as const;

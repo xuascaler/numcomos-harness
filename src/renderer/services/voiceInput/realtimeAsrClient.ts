@@ -161,7 +161,9 @@ export const startRealtimeVoiceInput = async ({
   onText,
   onError,
 }: StartRealtimeVoiceInputOptions): Promise<RealtimeVoiceInputSession> => {
-  const session = await window.electron.asr.createRealtimeSession({
+  const asr = window.electron.asr;
+  if ('recordLocally' in asr && typeof asr.recordLocally === 'function') return asr.recordLocally();
+  const session = await asr.createRealtimeSession({
     // TODO: The current product is China-first. Revisit langType selection for international releases.
     langType: AsrLangType.ZhChs,
   });

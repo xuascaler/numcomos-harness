@@ -121,10 +121,12 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
   onImportJson,
 }) => {
   const isEdit = !!server;
-  const isRegistry = !!registryEntry && !isEdit;
-  // JSON paste mode is only offered when creating from scratch.
-  const supportsJsonMode = !isEdit && !isRegistry && !!onImportJson;
-  const registryConnector = getRegistryConnectorEntry(server, registryEntry);
+  const webWorkspace = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  // On the web a catalog listing only pre-fills the manual create form.
+  const webTemplate = !!registryEntry && !isEdit && webWorkspace;
+  const isRegistry = !!registryEntry && !isEdit && !webTemplate;
+  const supportsJsonMode = !isEdit && !registryEntry && !!onImportJson;
+  const registryConnector = webTemplate ? null : getRegistryConnectorEntry(server, registryEntry);
   const tokenSchema = registryConnector?.connector?.tokenSchema;
   const isRegistryOAuth = registryConnector?.connector?.auth === McpAuthMode.OAuth;
   const language = i18nService.getLanguage();
@@ -210,9 +212,9 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
         }
       }
       setEnvRows(envEntries);
-      setUrl('');
+      setUrl(webTemplate ? registryEntry.connector?.url ?? '' : '');
       setHeaderRows([]);
-      setAuthMode(McpAuthMode.None);
+      setAuthMode(webTemplate && registryEntry.connector?.auth === McpAuthMode.OAuth ? McpAuthMode.OAuth : McpAuthMode.None);
     } else {
       // Create mode
       setName('');
@@ -241,7 +243,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
     setIsImporting(false);
     setError('');
     setEnvErrors({});
-  }, [isOpen, server, registryEntry]);
+  }, [isOpen, server, registryEntry, webTemplate]);
 
   // The text areas are the source of truth; the checklist reads and rewrites them.
   const toolFilter = useMemo(
@@ -274,7 +276,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
         transportType,
         command: command.trim(),
         args: parseArgsText(argsText),
-        env: rowsToRecord(envRows),
+        env: rowsToRecord(webTemplate ? envRows.filter(row => row.value) : envRows),
       };
     }
     if (registryRemoteData) {
@@ -296,7 +298,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
       url: url.trim(),
       headers: rowsToRecord(headerRows),
     };
-  }, [argsText, authMode, command, envRows, headerRows, isMissingRequiredEnv, name, registryRemoteData, server?.id, transportType, url]);
+  }, [argsText, authMode, command, envRows, headerRows, isMissingRequiredEnv, name, registryRemoteData, server?.id, transportType, url, webTemplate]);
 
   const toolDiscoveryBlockedReason = transportType !== 'stdio' && (authMode === McpAuthMode.OAuth || isRegistryOAuth)
     ? i18nService.t('mcpToolsNeedOAuthSignIn')
@@ -365,7 +367,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
     }
 
     const args = parseArgsText(argsText);
-    const env = rowsToRecord(envRows);
+    const env = rowsToRecord(webTemplate ? envRows.filter(row => row.value) : envRows);
     const headers = rowsToRecord(headerRows);
 
     const data: McpServerFormData = {
@@ -543,7 +545,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
   const labelClass = 'text-xs font-semibold tracking-wide text-secondary';
   const kvInputClass = 'flex-1 px-2 py-1.5 text-sm rounded-lg bg-background text-foreground border border-border focus:outline-none focus:ring-1 focus:ring-primary';
 
-  const isTransportLocked = isRegistry || !!registryConnector;
+  const isTransportLocked = isRegistry || webTemplate || !!registryConnector;
 
   const renderTokenField = (field: McpTokenField, index: number) => {
     const text = getTokenFieldText(field);
@@ -709,6 +711,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
             </div>
           ) : (
           <>
+          {webTemplate && <p className="text-sm text-secondary">{i18nService.t('webMcpCatalogNotice')}</p>}
           {/* Name */}
           <div className="space-y-1.5">
             <label className={labelClass}>{i18nService.t('mcpServerName')}<span className="text-red-500 dark:text-red-400 ml-0.5">*</span></label>
@@ -759,6 +762,9 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
               {i18nService.t(TRANSPORT_OPTIONS.find(opt => opt.value === transportType)!.descKey)}
             </p>
           </div>
+          {webWorkspace && transportType === 'stdio' && (
+            <p className="rounded-lg bg-surface-raised px-3 py-2 text-xs leading-5 text-secondary">{i18nService.t('webMcpLocalNotice')}</p>
+          )}
 
           {/* stdio fields */}
           {transportType === 'stdio' && (
@@ -817,7 +823,8 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
                         readOnly={!!row.required}
                       />
                       <input
-                        type="text"
+                        type={webWorkspace ? 'password' : 'text'}
+                        autoComplete={webWorkspace ? 'off' : undefined}
                         value={row.value}
                         onChange={(e) => handleUpdateEnvRow(index, 'value', e.target.value)}
                         placeholder={row.required ? `${row.key} *` : i18nService.t('mcpHeaderValue')}
@@ -921,7 +928,8 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
                       className={kvInputClass}
                     />
                     <input
-                      type="text"
+                      type={webWorkspace ? 'password' : 'text'}
+                      autoComplete={webWorkspace ? 'off' : undefined}
                       value={row.value}
                       onChange={(e) => handleUpdateHeaderRow(index, 'value', e.target.value)}
                       placeholder={i18nService.t('mcpHeaderValue')}
@@ -987,7 +995,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
                   />
                   <p className="text-xs leading-5 text-secondary">{i18nService.t('mcpToolFilterHint')}</p>
                 </div>
-                <label className="flex cursor-pointer items-start gap-2">
+                {!webWorkspace && <label className="flex cursor-pointer items-start gap-2">
                   <input
                     type="checkbox"
                     checked={parallelToolCalls}
@@ -998,7 +1006,7 @@ const McpServerFormModal: React.FC<McpServerFormModalProps> = ({
                     <span className="block text-sm text-foreground">{i18nService.t('mcpParallelToolCalls')}</span>
                     <span className="block text-xs leading-5 text-secondary">{i18nService.t('mcpParallelToolCallsHint')}</span>
                   </span>
-                </label>
+                </label>}
               </div>
             )}
           </div>

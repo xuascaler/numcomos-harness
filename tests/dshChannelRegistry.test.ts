@@ -66,6 +66,27 @@ test('an explicit channel sync proceeds while the mount snapshot is pending and 
   }
 });
 
+test('host-routed bots never invoke a model on bridge loss, desktop fallback stays enabled', async () => {
+  const { ChannelManager } = await import(REGISTRY_PATH);
+  const get = vi.fn();
+  const bridgeNotify = vi.fn().mockResolvedValue(null);
+  const manager = new ChannelManager({ ctx: { get }, bridgeNotify });
+  const bot = { platform: 'wecom', instanceId: 'fixture' };
+  const config = { webhookUrl: 'https://fixture.invalid/' };
+  const event = { ...bot, text: 'incoming', chatId: 'peer' };
+  try {
+    await manager.syncInstances([{ ...bot, config: { ...config, requireHostRouting: true } }]);
+    await manager.instances.get('wecom:fixture').driver.onInbound(event);
+    expect(bridgeNotify).toHaveBeenCalledWith(expect.objectContaining({ ...event, type: 'inbound' }));
+    expect(get).not.toHaveBeenCalled();
+    await manager.syncInstances([{ ...bot, config }]);
+    await manager.instances.get('wecom:fixture').driver.onInbound(event);
+    expect(get).toHaveBeenCalledWith('sessionController');
+  } finally {
+    await manager.syncInstances([]);
+  }
+});
+
 test('logs one first-connect timeline per driver without account details', async () => {
   const { ChannelManager } = await import(REGISTRY_PATH);
   const info = vi.fn<(line: string) => void>();

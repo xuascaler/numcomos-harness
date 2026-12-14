@@ -118,6 +118,7 @@ const BrowserWebAccessSettings: React.FC<BrowserWebAccessSettingsProps> = ({
   const savedExecutablePath = value.executablePath ?? '';
   const savedCdpUrl = value.cdpUrl ?? '';
   const external = value.displayMode === BrowserDisplayMode.External;
+  const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
   const isExternalDirty = external && (
     externalDraft.executablePath.trim() !== savedExecutablePath.trim()
     || externalDraft.cdpUrl.trim() !== savedCdpUrl.trim()
@@ -295,6 +296,9 @@ const BrowserWebAccessSettings: React.FC<BrowserWebAccessSettingsProps> = ({
   return (
     <>
       <div className="space-y-6">
+        {web ? (
+          <p className="text-sm text-text-secondary dark:text-dark-text-secondary">{i18nService.t('webBrowserSession')}</p>
+        ) : (
         <SettingsSection
           title={i18nService.t('browserSettingsGeneralSection')}
           action={external ? <SettingsFormStatusBadge status={resolvedFormStatus} /> : undefined}
@@ -443,8 +447,8 @@ const BrowserWebAccessSettings: React.FC<BrowserWebAccessSettingsProps> = ({
             )}
           </SettingsCard>
         </SettingsSection>
-
-        <BrowserCredentialSettings externalMode={external} />
+        )}
+        {!web && <BrowserCredentialSettings externalMode={external} />}
 
         <HostnameList
           title={i18nService.t('browserBlockedHostnames')}

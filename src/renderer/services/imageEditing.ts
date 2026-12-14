@@ -32,6 +32,8 @@ export interface ImageEditSubmitEvent {
   complete: (accepted: boolean, error?: string) => void;
 }
 export function submitImageEdit(request: ImageEditRequest): Promise<void> {
+  const bridge = window.electron?.artifact?.imageEditing;
+  if (bridge && 'submitLocal' in bridge && typeof bridge.submitLocal === 'function') return bridge.submitLocal(request);
   return new Promise((resolve, reject) => {
     const event = new CustomEvent<ImageEditSubmitEvent>(ImageEditorEvent.Submit, {
       cancelable: true,

@@ -25,7 +25,9 @@ export default function MessageSpeechSession({ sessionId }: { sessionId: string 
   const [toast, setToast] = useState('');
   const onError = useCallback((code: number) => {
     if (code === LanguageToolCode.Unauthorized) setShowLogin(true);
-    else setToast(i18nService.t(ERROR_KEYS[code] ?? 'coworkReadAloudFailed'));
+    else if (code === LanguageToolCode.Unavailable && window.electron?.messageSpeech?.localPlayback) {
+      setToast(i18nService.t('webReadAloudUnavailable'));
+    } else setToast(i18nService.t(ERROR_KEYS[code] ?? 'coworkReadAloudFailed'));
   }, []);
 
   useEffect(() => {

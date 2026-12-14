@@ -12,6 +12,8 @@ import {
   DshSessionControlFrameType,
   DshSocketErrorCode,
   DshTypertClient,
+  DshWaterfallAction,
+  DshWaterfallReceipt,
   type DshWebSocketLike,
 } from './dshTypertClient';
 
@@ -228,11 +230,19 @@ describe('DshTypertClient', () => {
       },
     });
 
+    const stale = vi.fn(() => ({ kind: DshWaterfallAction.Next }));
+    client.onWaterfall('approval/request', stale);
     client.onWaterfall('approval/request', async (evt) => {
       expect(evt.agentId).toBe('session-42');
       expect(evt.request.toolName).toBe('bash');
       return { kind: 'result', value: 'allowed-once' };
     });
+    const otherAgent = vi.fn(() => ({ kind: DshWaterfallAction.Next }));
+    client.onWaterfall('approval/request', otherAgent);
+    const removed = vi.fn(() => ({ kind: DshWaterfallAction.Next }));
+    const detach = client.onWaterfall('approval/request', removed);
+    detach();
+    detach();
 
     const connected = await client.connect('http://127.0.0.1:41234/?token=secret-token');
     expect(connected).toEqual({ origin: 'http://127.0.0.1:41234', hostHome: '/tmp/dsh-home' });
@@ -260,6 +270,9 @@ describe('DshTypertClient', () => {
 
     await new Promise((r) => setTimeout(r, 20));
     const resultCall = httpLog.find((entry) => entry.url.endsWith('/api/$events/result'));
+    expect(otherAgent).toHaveBeenCalledTimes(1);
+    expect(stale).not.toHaveBeenCalled();
+    expect(removed).not.toHaveBeenCalled();
     expect(resultCall).toBeDefined();
     const resultBody = JSON.parse(resultCall!.body!) as {
       payload: { args: { clientId: string; eventId: string; outcome: { kind: string; value: string } } };
@@ -271,6 +284,65 @@ describe('DshTypertClient', () => {
     });
 
     await client.close();
+  });
+
+  test.each([
+    { frame: { type: 'end' }, message: '$events ended before ready' },
+    { frame: { type: 'item', value: { token: 'private-test-value' } }, message: 'Expected $events ready frame' },
+  ])('rejects an invalid handshake without logging the frame ($message)', async ({ frame, message }) => {
+    const socket = new FakeWebSocket();
+    const client = new DshTypertClient({
+      requester: async () => ({ status: 200, headers: { 'set-cookie': 'peer=test' }, body: '' }),
+      webSocketFactory: () => { queueMicrotask(() => socket.triggerOpen()); return socket; },
+    });
+    try {
+      const boot = client.connect('http://127.0.0.1:41234/?token=owner');
+      await vi.waitFor(() => expect(socket.sent[0]?.endpoint).toBe('$events'));
+      socket.triggerMessage({ ...frame, streamId: socket.sent[0].streamId });
+      await expect(boot).rejects.toMatchObject({ message });
+    } finally { await client.close(); }
+  });
+
+  test('lost waterfall replies settle as unknown without terminating the client or logging secrets', async () => {
+    const socket = new FakeWebSocket();
+    const failure = new Error('failed reply carrying private-test-value');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const client = new DshTypertClient({
+      requester: async (_url, options) => {
+        if (options.method === 'GET') return { status: 200, headers: { 'set-cookie': 'peer=test' }, body: '' };
+        throw failure;
+      },
+      webSocketFactory: () => { queueMicrotask(() => socket.triggerOpen()); return socket; },
+    });
+    try {
+      const boot = client.connect('http://127.0.0.1:41234/?token=owner');
+      await vi.waitFor(() => expect(socket.sent[0]?.endpoint).toBe('$events'));
+      const send = (value: unknown) => socket.triggerMessage({ type: 'item', streamId: socket.sent[0].streamId, value });
+      send({ type: 'ready', clientId: 'first' });
+      await boot;
+
+      const request = { type: 'waterfall', event: 'approval/request', agentId: 'child', request: {} };
+      const receipt = vi.fn();
+      const unsubscribe = client.onWaterfall(request.event, event => {
+        void event.confirmDelivery!().then(receipt);
+        return { kind: 'next' };
+      });
+      send({ ...request, eventId: 'one' });
+      await vi.waitFor(() => expect(receipt).toHaveBeenCalledWith(DshWaterfallReceipt.Unknown));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private-test-value');
+
+      unsubscribe();
+      const listener = vi.fn();
+      client.once('error', listener);
+      send({ ...request, eventId: 'two' });
+      await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(failure));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      warn.mockRestore();
+      await client.close();
+    }
   });
 
   test('streams multiplexed frames and propagates RemoteError', async () => {

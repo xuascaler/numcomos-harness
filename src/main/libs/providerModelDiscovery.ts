@@ -381,7 +381,7 @@ function buildDiscoveryHeaders(
   return headers;
 }
 
-async function readErrorDetail(response: Response): Promise<string | undefined> {
+export async function readErrorDetail(response: Response): Promise<string | undefined> {
   try {
     let rawText = '';
     if (response.body && typeof response.body.getReader === 'function') {

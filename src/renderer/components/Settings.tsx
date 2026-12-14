@@ -162,6 +162,7 @@ import UnsavedChangesConfirmDialog from './settings/UnsavedChangesConfirmDialog'
 import { useDataMigration } from './settings/useDataMigration';
 import { useModelDiscovery } from './settings/useModelDiscovery';
 import { useProviderTransfer } from './settings/useProviderTransfer';
+import { applyStoredKeyReferences, isLocalWeb } from './settings/webModelNavigation';
 import EmailSkillConfig from './skills/EmailSkillConfig';
 import SkinPresentationScope from './skin/SkinPresentationScope';
 import SkinSettingsSection from './skin/SkinSettingsSection';
@@ -1284,6 +1285,7 @@ const Settings: React.FC<SettingsProps> = ({
       },
       providers: normalizedProviders,
     });
+    applyStoredKeyReferences(normalizedProviders, configService.getConfig().providers);
 
     apiService.setConfig({
       apiKey: primaryProvider.apiKey,
@@ -1312,10 +1314,16 @@ const Settings: React.FC<SettingsProps> = ({
   const providerTransfer = useProviderTransfer({
     providers,
     onError: setError,
-    onImport: (next, legacy) => {
-      setProviders(next);
+    onImport: async (next, legacy) => {
+      const web = isLocalWeb();
+      // Only publish the masked snapshot after the local service accepts the file.
+      setProviders(web ? await persistProvidersSnapshot(next, activeProvider) : next);
       setIsTestResultModalOpen(false);
       setTestResult(null);
+      if (web) {
+        setNoticeMessage(i18nService.t(legacy ? 'webLegacyProvidersSaved' : 'webProvidersSaved'));
+        return;
+      }
       setNoticeMessage(i18nService.t(legacy ? 'providersLegacyImported' : 'providersImported'));
       void persistProvidersSnapshot(next, activeProvider).catch((saveError) => {
         console.error('[Settings] failed to persist imported providers:', saveError);
@@ -3955,6 +3963,7 @@ const Settings: React.FC<SettingsProps> = ({
       if (useGeminiFormat) {
         const geminiRequest = buildGeminiConnectionTestRequest(normalizedBaseUrl, firstModel.id);
         response = await window.electron.api.fetch({
+          provider: testingProvider,
           url: geminiRequest.url,
           method: 'POST',
           headers: {
@@ -3968,6 +3977,7 @@ const Settings: React.FC<SettingsProps> = ({
           ? `${normalizedBaseUrl}/messages`
           : `${normalizedBaseUrl}/v1/messages`;
         response = await window.electron.api.fetch({
+          provider: testingProvider,
           url: anthropicUrl,
           method: 'POST',
           headers: {
@@ -4008,6 +4018,7 @@ const Settings: React.FC<SettingsProps> = ({
           useResponsesApi,
         });
         response = await window.electron.api.fetch({
+          provider: testingProvider,
           url: openaiUrl,
           method: 'POST',
           headers,

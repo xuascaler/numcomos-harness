@@ -36,6 +36,7 @@ import {
   LibrarySourceFilter,
   LibraryViewMode,
 } from '../../../shared/library/constants';
+import { LibraryRasterThumbnailExtensions } from '../../../shared/library/thumbnail';
 import type {
   LibraryChangedPayload,
   LibraryCloudItem,
@@ -227,6 +228,7 @@ const SOURCE_FILTERS = [
   LibrarySourceFilter.Local,
   LibrarySourceFilter.Cloud,
 ] as const;
+const isWebWorkspace = () => window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
 
 const getLocalLibraryError = (code?: LibraryErrorCode, fallback?: string): string => {
   if (code === LibraryErrorCode.ProtocolMismatch) return i18nService.t('libraryRestartForUpdate');
@@ -341,7 +343,12 @@ const LibraryItemCard: React.FC<{
       className="group relative overflow-hidden rounded-xl border border-border bg-surface p-2.5 transition-colors hover:border-primary/35 hover:bg-surface-raised focus:outline-none focus:ring-2 focus:ring-primary/30"
     >
       <div className="aspect-video w-full shrink-0 overflow-hidden rounded-lg border border-border">
-        <LibraryThumbnail item={item} />
+        {isWebWorkspace() && item.itemKind === LibraryItemKind.LocalArtifact
+          && !LibraryRasterThumbnailExtensions.some(ext => ext === item.extension) ? (
+          <div className="flex h-full items-center justify-center bg-surface-raised">
+            <FileTypeIcon fileName={getLibraryDisplayFileName(item)} className="h-12 w-12" />
+          </div>
+        ) : <LibraryThumbnail item={item} />}
       </div>
       <div className="min-w-0 pt-2 pr-10">
         <h3 className={`line-clamp-2 ${MANAGEMENT_BODY_TEXT} font-medium leading-5 text-foreground`}>
@@ -376,9 +383,11 @@ const LibraryViewContent: React.FC<LibraryViewProps> = ({
   sitesHidden = false,
   sitesReadOnly = false,
   updateBadge,
-  requestedSource = LibrarySourceFilter.Local,
+  requestedSource: preferredSource = LibrarySourceFilter.Local,
   navigationRequestId = 0,
 }) => {
+  const localOnly = isWebWorkspace();
+  const requestedSource = localOnly ? LibrarySourceFilter.Local : preferredSource;
   const artifactFileShare = useOptionalArtifactFileShare();
   const ownerAccountKey = useSelector((state: RootState) => state.auth.ownerAccountKey);
   const subscriptionStatus = useSelector(
@@ -1723,7 +1732,7 @@ const LibraryViewContent: React.FC<LibraryViewProps> = ({
           aria-label={i18nService.t('libraryTitle')}
           className="non-draggable flex items-center gap-1"
         >
-          {SOURCE_FILTERS.map(value => (
+          {SOURCE_FILTERS.filter(value => !localOnly || value === LibrarySourceFilter.Local).map(value => (
             <SourceTab
               key={value}
               source={value}

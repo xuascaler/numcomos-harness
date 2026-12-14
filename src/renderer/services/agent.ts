@@ -70,8 +70,8 @@ class AgentService {
     return dismissed;
   }
 
-  async loadExpertCatalog(): Promise<ExpertCatalog> {
-    const catalog = await window.electron.agents.expertCatalog();
+  async loadExpertCatalog(open = false): Promise<ExpertCatalog> {
+    const catalog = await window.electron.agents.expertCatalog(open);
     const revisions: Record<string, number> = {};
     for (const expert of catalog.experts) {
       if (expert.revision !== undefined) revisions[expert.id] = expert.revision;

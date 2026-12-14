@@ -19,6 +19,8 @@ export const ProviderTransferErrorCode = {
   TooLarge: 'providersFileTooLarge',
   PasswordRequired: 'passwordRequired',
   WeakPassword: 'providersPasswordWeak',
+  UnlockFailed: 'webUnlockFailed',
+  StorageRequired: 'webExportStorageRequired',
   DecryptFailed: 'providersDecryptFailed',
   LegacyDecryptFailed: 'decryptProvidersFailed',
   EndpointConflict: 'providersEndpointConflict',

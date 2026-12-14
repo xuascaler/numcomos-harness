@@ -7,6 +7,7 @@ import {
   PuzzlePieceIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
+import { SkillPicker } from '@shared/localWeb/skillConstants';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
@@ -143,11 +144,13 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
   const [isAddSkillMenuOpen, setIsAddSkillMenuOpen] = useState(false);
   const [isRemoteImportOpen, setIsRemoteImportOpen] = useState(false);
   const [importTab, setImportTab] = useState<ImportSourceType>('github');
-  const [activeTab, setActiveTab] = useState<SkillTab>(SKILL_TAB_ORDER[0]);
+  const webWorkspace = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const [activeTab, setActiveTab] = useState<SkillTab>(webWorkspace ? SkillTab.BuiltIn : SKILL_TAB_ORDER[0]);
   const [marketplaceSkills, setMarketplaceSkills] = useState<MarketplaceSkill[]>([]);
   const [marketTags, setMarketTags] = useState<MarketTag[]>([]);
   const [activeMarketTag, setActiveMarketTag] = useState('all');
   const [isLoadingMarketplace, setIsLoadingMarketplace] = useState(false);
+  const [marketplaceRequests, setMarketplaceRequests] = useState(0);
   const [installingSkillId, setInstallingSkillId] = useState<string | null>(null);
   const [selectedMarketplaceSkill, setSelectedMarketplaceSkill] = useState<MarketplaceSkill | null>(null);
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
@@ -182,7 +185,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
     const loadSkills = async () => {
       // Refresh plugin skill IDs from OpenClaw before loading skills,
       // so that plugin-provided skills are correctly marked as built-in.
-      await window.electron?.skills.refreshPluginSkillIds().catch(() => {});
+      if (!webWorkspace) await window.electron?.skills.refreshPluginSkillIds().catch(() => {});
       const loadedSkills = await skillService.loadSkills();
       if (!isActive) return;
       dispatch(setSkills(loadedSkills));
@@ -199,19 +202,20 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
       isActive = false;
       unsubscribe();
     };
-  }, [dispatch]);
+  }, [dispatch, webWorkspace]);
 
   useEffect(() => {
+    if (webWorkspace && !marketplaceRequests) return;
     let isActive = true;
     setIsLoadingMarketplace(true);
-    skillService.fetchMarketplaceSkills().then((data) => {
+    skillService.fetchMarketplaceSkills(marketplaceRequests > 0).then((data) => {
       if (!isActive) return;
       setMarketplaceSkills(data.skills);
       setMarketTags(data.tags);
       setIsLoadingMarketplace(false);
     });
     return () => { isActive = false; };
-  }, []);
+  }, [webWorkspace, marketplaceRequests]);
 
   useEffect(() => {
     if (!ENABLE_OPENCLAW_SKILL_SYNC) return;
@@ -484,6 +488,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
     });
     const result = await skillService.downloadSkill(trimmedSource);
     setIsDownloadingSkill(false);
+    if ('cancelled' in result && result.cancelled) return;
     console.log('[SkillsManager] downloadSkill result:', JSON.stringify({
       success: result.success,
       error: result.error,
@@ -514,6 +519,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
     if (result.skills) {
       dispatch(setSkills(result.skills));
     }
+    if (webWorkspace) setActiveTab(SkillTab.Mine);
     showToast(i18nService.t('skillImportSuccess'));
     reportSkillAction('import_success', {
       source: 'skills_manager',
@@ -533,6 +539,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
       activeTab,
       sourceType: 'zip',
     });
+    if (webWorkspace) return handleAddSkillFromSource(SkillPicker.Zip, 'zip');
     const result = await window.electron.dialog.selectFile({
       title: i18nService.t('uploadSkillZip'),
       filters: [{ name: 'Zip', extensions: ['zip'] }],
@@ -549,6 +556,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
       activeTab,
       sourceType: 'folder',
     });
+    if (webWorkspace) return handleAddSkillFromSource(SkillPicker.Folder, 'folder');
     const result = await window.electron.dialog.selectDirectory();
     if (result.success && result.path) {
       await handleAddSkillFromSource(result.path, 'folder');
@@ -969,6 +977,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
       if (result.success && result.skills) {
         dispatch(setSkills(result.skills));
         if (action !== 'cancel' && pendingImportSource) {
+          if (webWorkspace) setActiveTab(SkillTab.Mine);
           showToast(i18nService.t('skillImportSuccess'));
         }
       }
@@ -1585,7 +1594,16 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
       )}
 
       {activeTab === SkillTab.Marketplace && (
-        isLoadingMarketplace ? (
+        webWorkspace && !isLoadingMarketplace && !marketplaceSkills.length ? (
+          <div className="flex flex-col items-center gap-3 py-12 text-sm text-secondary">
+            <p>{i18nService.t('webSkillMarketNotice')}</p>
+            {marketplaceRequests > 0 && <p role="status">{i18nService.t('webSkillMarketEmpty')}</p>}
+            <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-foreground hover:bg-surface-raised"
+              onClick={() => setMarketplaceRequests(count => count + 1)}>
+              {i18nService.t('webSkillMarketOpen')}
+            </button>
+          </div>
+        ) : isLoadingMarketplace ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4" aria-hidden="true">
             {Array.from({ length: 6 }).map((_, idx) => (
               <div key={idx} className="animate-pulse rounded-2xl border border-border bg-surface p-4">
@@ -2137,6 +2155,9 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ readOnly, onCreateByChat,
               <p className="text-sm text-secondary">
                 {i18nService.t(importTabConfig[importTab].descriptionKey)}
               </p>
+              {webWorkspace && importTab === 'github' && (
+                <p className="text-xs text-secondary">{i18nService.t('webSkillNpmHint')}</p>
+              )}
               <div className="text-xs font-semibold tracking-wide text-secondary">
                 {i18nService.t(importTabConfig[importTab].urlLabelKey)}
               </div>

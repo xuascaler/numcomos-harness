@@ -80,3 +80,5 @@ export interface ExpertStoreManifest {
   catalogUrl: string;
   sha256: string;
 }
+
+export const PUBLIC_EXPERT_STORE_URL = 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/expert-store';

@@ -64,6 +64,11 @@
 - id: schedule
   disabled: true
 
+# The separate native panel requires schedule/catalog even at startup.
+# Keep its entry paired with the disabled upstream scheduler.
+- id: ui-schedule
+  disabled: true
+
 # Desktop sessions already generate their title through /api/desktop-tools/session-title.
 - id: session-title-llm
   disabled: true

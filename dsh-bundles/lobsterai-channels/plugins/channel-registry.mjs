@@ -172,12 +172,15 @@ export class ChannelManager {
       }
 
       const agentId = String(item.agentId || 'main');
+      // Web agents have separate runtimes. On a bridge outage the channel host
+      // must not bypass their routing, session policy, and approval relay.
+      const { requireHostRouting, ...driverConfig } = item.config || {};
       const driver = factory({
         instanceId,
-        config: item.config || {},
+        config: driverConfig,
         logStartup: (message) => this.ctx.logger?.info?.(message),
         requestPairing: (senderId) => this.bridgeNotify?.({ type: 'popoPairing', instanceId, senderId }),
-        onInbound: (msg) => this.handleInbound(msg, agentId, item.cwd),
+        onInbound: (msg) => this.handleInbound(msg, agentId, item.cwd, requireHostRouting === true),
         onStatus: (status) => {
           void this.bridgeNotify?.({
             type: 'status',
@@ -272,7 +275,7 @@ export class ChannelManager {
     return entry.driver.readHistory(request, signal);
   }
 
-  async handleInbound(msg, agentId, cwd) {
+  async handleInbound(msg, agentId, cwd, requireHostRouting = false) {
     const key = instanceKey(String(msg.platform || '').toLowerCase(), String(msg.instanceId || 'default'));
     this.instances.get(key)?.driver.markInbound();
 
@@ -285,7 +288,7 @@ export class ChannelManager {
       agentId,
       cwd,
     });
-    if (bridgeResult && bridgeResult.handled === true) {
+    if (requireHostRouting || bridgeResult?.handled === true) {
       return;
     }
 

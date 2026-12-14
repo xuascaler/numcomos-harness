@@ -1,5 +1,6 @@
 import {
   ArrowPathIcon,
+  ArrowUpTrayIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   DocumentPlusIcon,
@@ -485,6 +486,24 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
     }
   }, [rows, toggleDirectory]);
 
+  const web = window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const importFiles = async () => {
+    const result = await window.electron.dialog.selectFiles();
+    if (!result.success) return;
+    await refreshLoadedTree({ resetExpanded: false });
+    if (result.paths.length === 1) await handleOpenFileEntry(result.paths[0]);
+  };
+  const uploadButton = (
+    <ToolbarIconButton label={t('webImport')} onClick={() => void importFiles()}>
+      <ArrowUpTrayIcon className="h-3.5 w-3.5" />
+    </ToolbarIconButton>
+  );
+  const createButton = onCreateBlankDocument && (
+    <ToolbarIconButton label={t('artifactNewTabNewDocument')} onClick={onCreateBlankDocument}>
+      <DocumentPlusIcon className="h-3.5 w-3.5" />
+    </ToolbarIconButton>
+  );
+
   if (isDrawerVariant) {
     const isExpandedSection = isDrawerSectionExpanded || Boolean(effectiveFilterQuery.trim());
     return (
@@ -508,7 +527,7 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
             </span>
           </button>
           <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity group-hover:opacity-100">
-            <ToolbarIconButton
+            {web ? createButton : <ToolbarIconButton
               label={includeHidden ? t('workspaceFilesHideHidden') : t('workspaceFilesShowHidden')}
               active={includeHidden}
               onClick={handleToggleIncludeHidden}
@@ -518,7 +537,7 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
               ) : (
                 <EyeSlashIcon className="h-3.5 w-3.5" />
               )}
-            </ToolbarIconButton>
+            </ToolbarIconButton>}
             <ToolbarIconButton
               label={t('artifactRefresh')}
               disabled={isRefreshing}
@@ -526,13 +545,13 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
             >
               <ArrowPathIcon className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
             </ToolbarIconButton>
-            <ToolbarIconButton
+            {web ? uploadButton : <ToolbarIconButton
               label={t('artifactNewTabRevealWorkspace')}
               align={TooltipAlign.End}
               onClick={handleRevealWorkspace}
             >
               <FolderOpenIcon className="h-3.5 w-3.5" />
-            </ToolbarIconButton>
+            </ToolbarIconButton>}
           </div>
         </div>
 
@@ -706,7 +725,7 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
             <MagnifyingGlassIcon className="h-3.5 w-3.5" />
           </ToolbarIconButton>
 
-          <ToolbarIconButton
+          {web ? createButton : <ToolbarIconButton
             label={includeHidden ? t('workspaceFilesHideHidden') : t('workspaceFilesShowHidden')}
             active={includeHidden}
             onClick={handleToggleIncludeHidden}
@@ -716,7 +735,7 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
             ) : (
               <EyeSlashIcon className="h-3.5 w-3.5" />
             )}
-          </ToolbarIconButton>
+          </ToolbarIconButton>}
 
           <ToolbarIconButton
             label={t('artifactRefresh')}
@@ -726,13 +745,13 @@ const WorkspaceFileBrowser: React.FC<WorkspaceFileBrowserProps> = ({
             <ArrowPathIcon className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
           </ToolbarIconButton>
 
-          <ToolbarIconButton
+          {web ? uploadButton : <ToolbarIconButton
             label={t('artifactNewTabRevealWorkspace')}
             align={TooltipAlign.End}
             onClick={handleRevealWorkspace}
           >
             <FolderIcon className="h-3.5 w-3.5" />
-          </ToolbarIconButton>
+          </ToolbarIconButton>}
         </div>
       </div>
 

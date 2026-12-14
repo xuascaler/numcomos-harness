@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import { WebModelStorage } from '../../../shared/localWeb/models';
 import { i18nService } from '../../services/i18n';
 import { ProviderTransferAction, ProviderTransferLimits, ProviderTransferMode } from '../../services/providerTransferTypes';
 import Modal from '../common/Modal';
@@ -9,13 +10,14 @@ interface ProviderTransferDialogProps {
   state: ProviderTransferDialogState;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (includeApiKeys: boolean, password: string) => Promise<void>;
+  onSubmit: (includeApiKeys: boolean, password: string, unlockPassword?: string) => Promise<void>;
 }
 
 const ProviderTransferDialog: React.FC<ProviderTransferDialogProps> = ({ state, busy, onClose, onSubmit }) => {
   const [includeApiKeys, setIncludeApiKeys] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [unlockPassword, setUnlockPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -25,6 +27,8 @@ const ProviderTransferDialog: React.FC<ProviderTransferDialogProps> = ({ state, 
   const isExport = state.action === ProviderTransferAction.Export;
   const parsed = state.action === ProviderTransferAction.Import ? state.parsed : null;
   const needsPassword = isExport ? includeApiKeys : parsed?.mode === ProviderTransferMode.Encrypted;
+  const verifyStorage = isExport && includeApiKeys && state.storage !== undefined;
+  const requiresStorage = verifyStorage && state.storage !== WebModelStorage.Unlocked;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -35,7 +39,7 @@ const ProviderTransferDialog: React.FC<ProviderTransferDialogProps> = ({ state, 
       return;
     }
     try {
-      await onSubmit(includeApiKeys, password);
+      await onSubmit(includeApiKeys, password, unlockPassword);
     } catch (caught) {
       if (mounted.current) setError(providerTransferErrorMessage(caught, isExport ? 'exportProvidersFailed' : 'importProvidersFailed'));
     }
@@ -54,6 +58,7 @@ const ProviderTransferDialog: React.FC<ProviderTransferDialogProps> = ({ state, 
               <input type="checkbox" checked={includeApiKeys} disabled={busy} onChange={event => {
                 setIncludeApiKeys(event.target.checked);
                 setPassword('');
+                setUnlockPassword('');
                 setConfirmation('');
                 setError(null);
               }} />
@@ -71,7 +76,16 @@ const ProviderTransferDialog: React.FC<ProviderTransferDialogProps> = ({ state, 
             ))}
           </ul>
         )}
-        {needsPassword && (
+        {requiresStorage && <p role="alert" className="text-sm text-secondary">{i18nService.t('webExportStorageRequired')}</p>}
+        {verifyStorage && !requiresStorage && (
+          <label className="block space-y-1 text-sm text-foreground">
+            <span>{i18nService.t('webExportStoragePassword')}</span>
+            <input type="password" required autoComplete="off" value={unlockPassword} disabled={busy}
+              maxLength={ProviderTransferLimits.PasswordMax} onChange={event => setUnlockPassword(event.target.value)}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2" />
+          </label>
+        )}
+        {needsPassword && !requiresStorage && (
           <>
             <p className="text-sm text-secondary">{i18nService.t(isExport ? 'providersExportPasswordHint' : 'importPasswordHint')}</p>
             <label className="block space-y-1 text-sm text-foreground">
@@ -97,7 +111,7 @@ const ProviderTransferDialog: React.FC<ProviderTransferDialogProps> = ({ state, 
           <button type="button" onClick={onClose} className="rounded-lg border border-border px-4 py-2 text-sm text-foreground hover:bg-surface-raised">
             {i18nService.t('cancel')}
           </button>
-          <button type="submit" disabled={busy} className="rounded-lg bg-action px-4 py-2 text-sm text-action-foreground hover:bg-action-hover disabled:opacity-50">
+          <button type="submit" disabled={busy || requiresStorage} className="rounded-lg bg-action px-4 py-2 text-sm text-action-foreground hover:bg-action-hover disabled:opacity-50">
             {i18nService.t(busy ? 'providersTransferWorking' : isExport ? 'export' : 'import')}
           </button>
         </div>

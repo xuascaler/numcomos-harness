@@ -215,7 +215,6 @@ import {
 import type { LibraryChangedPayload } from '../shared/library/types';
 import {
   type ListLocalWebServicesOptions,
-  type LocalWebService,
   LocalWebServicesIpc,
 } from '../shared/localWebServices/constants';
 import { LogIpc } from '../shared/logExport/constants';
@@ -635,6 +634,7 @@ import {
   resolveLobsterBrowserMcpStdioLaunch,
 } from './libs/lobsterBrowserMcpServer';
 import { createScreenScaleThumbnail, LocalImageThumbnails } from './libs/localImageThumbnails';
+import { listLocalWebServices } from './libs/localWebServices';
 import { exportLogsZip } from './libs/logExport';
 import { getLogExportEntries } from './libs/logExportEntries';
 import { MainLogReporter } from './libs/mainLogReporter';
@@ -910,17 +910,9 @@ const SHARE_DEPLOYMENT_CANDIDATE_SOURCES = new Set<string>(
 );
 const shareDeploymentOperationCoordinator = new ShareDeploymentOperationCoordinator();
 const ENGINE_NOT_READY_CODE = 'ENGINE_NOT_READY';
-const LOCAL_WEB_SERVICE_PROBE_TIMEOUT_MS = 700;
 // The logged-out model selector waits on this catalog; the renderer retries
 // with backoff, so a stalled connection must fail instead of hanging.
 const PRICING_CATALOG_REQUEST_TIMEOUT_MS = 10_000;
-const LOCAL_WEB_SERVICE_TITLE_MAX_LENGTH = 80;
-const LOCAL_WEB_SERVICE_PORTS = Array.from(
-  new Set([
-    3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008, 3009, 3010, 3333, 4000, 4173, 5000, 5173,
-    5174, 5175, 5176, 5177, 5178, 5179, 5180, 8000, 8080, 8081, 8888,
-  ]),
-).sort((a, b) => a - b);
 const PowerSaveBlockerType = {
   PreventAppSuspension: 'prevent-app-suspension',
 } as const;
@@ -1749,67 +1741,6 @@ function buildArtifactShareClientSourceKey(options: HtmlShareGetByArtifactFileIn
     options.artifactId,
   );
 }
-
-const cleanHtmlTitle = (value: string): string =>
-  value.replace(/\s+/g, ' ').trim().slice(0, LOCAL_WEB_SERVICE_TITLE_MAX_LENGTH);
-
-const extractHtmlTitle = (html: string): string => {
-  const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (!match) return '';
-  return cleanHtmlTitle(
-    // Decode &amp; last so "&amp;lt;" becomes "&lt;" rather than "<".
-    match[1]
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, '&'),
-  );
-};
-
-const probeLocalWebService = async (port: number): Promise<LocalWebService | null> => {
-  const url = `http://localhost:${port}/`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), LOCAL_WEB_SERVICE_PROBE_TIMEOUT_MS);
-
-  try {
-    const response = await session.defaultSession.fetch(url, {
-      method: 'GET',
-      redirect: 'manual',
-      signal: controller.signal,
-    });
-    const contentType = response.headers.get('content-type') ?? '';
-    if (!contentType.toLowerCase().includes('text/html')) {
-      return null;
-    }
-
-    const html = await response.text();
-    const title = extractHtmlTitle(html) || `localhost:${port}`;
-    return {
-      id: `localhost:${port}`,
-      title,
-      url,
-      host: 'localhost',
-      port,
-      online: true,
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
-};
-
-const sanitizeLocalWebServicePorts = (ports: unknown): number[] => {
-  if (!Array.isArray(ports)) return [];
-  return Array.from(
-    new Set(
-      ports
-        .filter((port): port is number => Number.isInteger(port) && port > 0 && port <= 65535)
-        .slice(0, IPC_MAX_ITEMS),
-    ),
-  );
-};
 
 function sanitizeOptionalPatchValue(
   value: unknown,
@@ -15912,12 +15843,7 @@ if (!gotTheLock) {
           ownDevServerPort = null;
         }
       }
-      const preferredPorts = sanitizeLocalWebServicePorts(options?.preferredPorts);
-      const ports = Array.from(new Set([...preferredPorts, ...LOCAL_WEB_SERVICE_PORTS]))
-        .filter(port => port !== ownDevServerPort)
-        .sort((a, b) => a - b);
-      const results = await Promise.all(ports.map(port => probeLocalWebService(port)));
-      return results.filter((service): service is LocalWebService => service !== null);
+      return listLocalWebServices(options, ownDevServerPort, (url, init) => session.defaultSession.fetch(url, init));
     },
   );
 
@@ -17827,7 +17753,8 @@ if (!gotTheLock) {
     }
 
     // 首次启动时默认开启开机自启动，并以系统登录项的实际状态回写本地标记。
-    if (!getStore().get('auto_launch_initialized')) {
+    // An isolated development profile must not register the test Electron binary at OS login.
+    if (!developmentLaunchContext.userDataDir && !getStore().get('auto_launch_initialized')) {
       getStore().set('auto_launch_initialized', true);
       try {
         setAutoLaunchEnabled(true);

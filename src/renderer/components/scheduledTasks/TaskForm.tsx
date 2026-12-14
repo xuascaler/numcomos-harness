@@ -23,6 +23,7 @@ import { scheduledTaskService } from '../../services/scheduledTask';
 import { RootState } from '../../store';
 import type { Model } from '../../store/slices/modelSlice';
 import { resolveOpenClawModelRef, toOpenClawModelRef } from '../../utils/openclawModelRef';
+import { TaskExecution, taskExecution, validateExecution, withTaskExecution } from '../../web/TaskExecution';
 import Modal from '../common/Modal';
 import ModelSelector from '../ModelSelector';
 import {
@@ -143,6 +144,7 @@ interface FormState {
   cronBuilder: CronBuilder;
   notifyAccountId: string | undefined;
   modelId: string;
+  execution: ReturnType<typeof taskExecution>;
 }
 
 function nowDefaults() {
@@ -174,6 +176,7 @@ const DEFAULT_FORM_STATE: FormState = {
   cronBuilder: { ...DEFAULT_CRON_BUILDER },
   notifyAccountId: undefined,
   modelId: '',
+  execution: taskExecution(),
 };
 
 // Cron quick-pick examples: [label key, expr]
@@ -251,6 +254,7 @@ export function createScheduledTaskFormState(
     cronBuilder,
     notifyAccountId: task.delivery.accountId,
     modelId: taskModelRef,
+    execution: taskExecution(task),
   };
 }
 
@@ -444,6 +448,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
   const showPopoMentions = isPopoGroupDelivery(form.notifyChannel, form.notifyTo);
   const popoAtUids = showPopoMentions ? [...new Set(form.popoMentions.trim().split(/[\s,，]+/).filter(Boolean))] : [];
   const isSystemEventTask = task?.payload.kind === PayloadKind.SystemEvent;
+  const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
 
   useEffect(() => {
     const cleanForm = createScheduledTaskFormState(task, fallbackModelRef);
@@ -515,7 +520,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
         // the conversation dropdown below.
         const defaultConversation = pickDefaultConversation(result);
         if (defaultConversation && !form.notifyTo) {
-          setForm(current => ({ ...current, notifyTo: defaultConversation.conversationId }));
+          setForm(current => current.notifyTo ? current : { ...current, notifyTo: defaultConversation.conversationId });
           setErrors(current => {
             if (!current.notifyTo) return current;
             const { notifyTo: _ignored, ...rest } = current;
@@ -626,7 +631,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
       : null);
 
   const validate = (): Record<string, string> => {
-    const nextErrors: Record<string, string> = {};
+    const nextErrors: Record<string, string> = web ? validateExecution(form.execution) : {};
 
     if (!form.name.trim()) {
       nextErrors.name = i18nService.t('scheduledTasksFormValidationNameRequired');
@@ -728,7 +733,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
             model: form.modelId,
           };
 
-      const input: ScheduledTaskInput = {
+      const baseInput: ScheduledTaskInput = {
         name: form.name.trim(),
         description: '',
         enabled: true,
@@ -748,6 +753,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
               },
       };
 
+      const input = web ? withTaskExecution(baseInput, form.execution) : baseInput;
       if (mode === 'create') {
         const newId = await scheduledTaskService.createTask(input);
         reportScheduledTaskAction('create_success', {
@@ -1463,6 +1469,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
                         onClick={() => {
                           updateForm({
                             notifyChannel: channel.value,
+                            ...(web ? { execution: { ...form.execution, webhook: '' } } : {}),
                             notifyTo: '',
                             popoMentions: '',
                             notifyAccountId: channel.accountId,
@@ -1731,6 +1738,14 @@ const TaskForm: React.FC<TaskFormProps> = ({
 
           {/* Notification */}
           {renderNotifyRow()}
+          {web && (
+            <TaskExecution fields={form.execution} onChange={execution => updateForm({ execution })}
+              recipient={showConversationSelector ? {
+                value: form.notifyTo,
+                change: notifyTo => updateForm({ notifyTo, popoMentions: '' }),
+              } : undefined}
+              inputClass={inputClass} labelClass={labelClass} errors={errors} />
+          )}
         </div>
       </div>
 

@@ -1119,7 +1119,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       });
       return;
     }
-    if (!isLoggedIn) {
+    if (!isLoggedIn && !(window.electron?.asr && 'recordLocally' in window.electron.asr)) {
       reportPromptControl('voice_record_blocked', {
         blockedReason: 'login_required',
       });
@@ -1656,11 +1656,10 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
       return;
     }
 
-    const shouldSubmitAsSteer = isStreaming
-      && !goalInputActive
+    const shouldSubmitAsSteer = !goalInputActive
       && !!sessionId
       && steerInputActive
-      && canSteer
+      && ((isStreaming && canSteer) || (!isStreaming && window.electron?.artifact && 'webWorkspace' in window.electron.artifact))
       && !remoteManaged;
     if (shouldSubmitAsSteer) {
       if (!sessionId) {
@@ -3392,7 +3391,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     <VoiceInputButton
       buttonClassName={buttonClassName}
       iconClassName={iconClassName}
-      isLoggedIn={isLoggedIn}
+      isLoggedIn={isLoggedIn || Boolean(window.electron?.asr && 'recordLocally' in window.electron.asr)}
       disabled={disabled}
       isQuotaExhausted={isAsrQuotaExhaustedToday}
       isRecording={isVoiceRecording}
@@ -3454,6 +3453,18 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
     largeSendIconSizeClass,
   ) : null;
 
+  const webSteerButton = isStreaming && canSteer && !remoteManaged && !goalInputActive && !steerInputActive
+    && window.electron?.artifact && 'webWorkspace' in window.electron.artifact && (
+    <button
+      type="button"
+      className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-secondary hover:bg-surface-raised hover:text-foreground disabled:opacity-50"
+      disabled={disabled || hasAttachments || voiceInputLocksEditing || pendingSteers.length >= COWORK_STEER_QUEUE_LIMIT}
+      title={i18nService.t('webSteerHint')}
+      onClick={handleToggleSteerInput}
+    >
+      {i18nService.t('webSteerNow')}
+    </button>
+  );
   const largeTaskStopButton = (
     <button
       type="button"
@@ -4244,6 +4255,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                 <div className={`flex ${narrow ? 'shrink-0' : 'min-w-0'} items-center ${largeToolbarControlGapClass}`}>
                   {contextUsageControl && <div className="shrink-0">{contextUsageControl}</div>}
                   {!narrow && voiceRecordingUiState.showLargeModelSelector && largeModelSelector}
+                  {webSteerButton}
                   {largeVoiceInputButton}
                   {largeSendButton}
                 </div>
@@ -4355,6 +4367,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
                     <div className="shrink-0">{contextUsageControl}</div>
                   )}
                   {voiceRecordingUiState.showLargeModelSelector && largeModelSelector}
+                  {webSteerButton}
                   {largeVoiceInputButton}
                   {largeSendButton}
                 </div>
@@ -4400,6 +4413,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
             {isStreaming ? (
               <div className="flex flex-shrink-0 items-center gap-3">
                 {contextUsageControl}
+                {webSteerButton}
                 <button
                   type="button"
                   onClick={handleStopClick}

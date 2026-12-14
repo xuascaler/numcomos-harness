@@ -1,4 +1,4 @@
-import { type Session, WebContentsView } from 'electron';
+import type { Session } from 'electron';
 
 export const WebSearchEngine = {
   Google: 'google',
@@ -74,7 +74,7 @@ export interface WebSearchPage {
 
 /** What a hidden page needs to behave like an in-app browser page. */
 export interface WebSearchPageContext {
-  session: Session;
+  session?: Session;
   whenReady: () => Promise<void>;
   isAllowedUrl: (url: string) => boolean;
 }
@@ -494,9 +494,11 @@ export const navigateWebContents = (
 
 export const createDetachedPage = (
   context: WebSearchPageContext,
-  createView: (options: Electron.WebContentsViewConstructorOptions) => WebSearchViewLike = options => (
-    new WebContentsView(options) as unknown as WebSearchViewLike
-  ),
+  createView: (options: Electron.WebContentsViewConstructorOptions) => WebSearchViewLike = options => {
+    // Node's local web service injects a Playwright page and never loads Electron.
+    const { WebContentsView } = require('electron') as typeof import('electron');
+    return new WebContentsView(options) as unknown as WebSearchViewLike;
+  },
 ): WebSearchPage => {
   const view = createView({
     webPreferences: {

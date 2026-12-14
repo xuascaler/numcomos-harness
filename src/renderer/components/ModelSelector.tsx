@@ -50,6 +50,7 @@ import ModelThinkingMenu, {
 } from './modelSelector/ModelThinkingMenu';
 import { useModelPurchaseOffer } from './modelSelector/useModelPurchaseOffer';
 import PurchaseOfferCountdown from './PurchaseOfferCountdown';
+import { openWebModelSettings } from './settings/webModelNavigation';
 import Tooltip, { TooltipPosition } from './ui/Tooltip';
 
 interface ModelSelectorProps {
@@ -1242,6 +1243,21 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
 
     if (shouldRenderPlanModelLoginPrompt(availableModels.length, isLoggedIn)) {
+      if (window.electron?.artifact && 'webWorkspace' in window.electron.artifact) {
+        const label = i18nService.t('webModel');
+        return (
+          <button
+            type="button"
+            disabled={disabled}
+            title={label}
+            onClick={openWebModelSettings}
+            className={`flex min-w-0 items-center overflow-hidden text-secondary transition-colors hover:bg-surface-raised hover:text-foreground ${triggerClassName}`}
+          >
+            <PuzzlePieceIcon className={`${triggerIconClassName} shrink-0`} />
+            <span className={iconOnly ? 'sr-only' : `${triggerTextClassName} min-w-0 truncate`}>{label}</span>
+          </button>
+        );
+      }
       return (
         <div ref={containerRef} className="relative">
           <Tooltip

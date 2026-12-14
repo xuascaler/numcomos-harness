@@ -1,5 +1,6 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 
+import { WebModelStorage } from '../../../shared/localWeb/models';
 import { APP_ID } from '../../constants/app';
 import { i18nService } from '../../services/i18n';
 import { buildProvidersExport, importProviders, type ParsedProvidersImport, parseProvidersImport } from '../../services/providerTransfer';
@@ -9,10 +10,13 @@ import {
   ProviderTransferErrorCode,
   ProviderTransferLimits,
 } from '../../services/providerTransferTypes';
+import { getWebModel } from '../../web/modelStore';
+import { prepareWebProviderExport, webEncryptProviders } from '../../web/providerTransfer';
 import type { ProvidersConfig } from './modelProviderUtils';
+import { isLocalWeb } from './webModelNavigation';
 
 export type ProviderTransferDialogState =
-  | { action: typeof ProviderTransferAction.Export }
+  | { action: typeof ProviderTransferAction.Export; storage?: WebModelStorage }
   | { action: typeof ProviderTransferAction.Import; parsed: ParsedProvidersImport };
 
 export const providerTransferErrorMessage = (error: unknown, fallback: string): string => (
@@ -35,7 +39,7 @@ const downloadProviders = (json: string): void => {
 
 export const useProviderTransfer = ({ providers, onImport, onError }: {
   providers: ProvidersConfig;
-  onImport: (next: ProvidersConfig, legacy: boolean) => void;
+  onImport: (next: ProvidersConfig, legacy: boolean) => Promise<void> | void;
   onError: (message: string | null) => void;
 }) => {
   const [dialog, setDialog] = useState<ProviderTransferDialogState | null>(null);
@@ -59,7 +63,9 @@ export const useProviderTransfer = ({ providers, onImport, onError }: {
   const openExport = () => {
     close();
     onError(null);
-    setDialog({ action: ProviderTransferAction.Export });
+    const model = typeof window !== 'undefined' && isLocalWeb() ? getWebModel() : undefined;
+    const hasKeys = model && Object.values(prepareWebProviderExport(latestProviders.current, model)).some(p => p.apiKey);
+    setDialog({ action: ProviderTransferAction.Export, storage: hasKeys ? model.storage ?? WebModelStorage.Memory : undefined });
   };
 
   const readImport = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -81,22 +87,32 @@ export const useProviderTransfer = ({ providers, onImport, onError }: {
     }
   };
 
-  const submit = async (includeApiKeys: boolean, password: string) => {
+  const submit = async (includeApiKeys: boolean, password: string, unlockPassword = '') => {
     if (!dialog || submitting.current) return;
     const operation = generation.current;
     const snapshot = latestProviders.current;
     submitting.current = true;
     setBusy(true);
     try {
+      const web = typeof window !== 'undefined' && isLocalWeb();
       if (dialog.action === ProviderTransferAction.Export) {
-        const json = await buildProvidersExport(snapshot, { includeApiKeys, password });
+        const model = web && includeApiKeys ? getWebModel() : undefined;
+        const prepared = web && includeApiKeys ? prepareWebProviderExport(snapshot, model) : snapshot;
+        const needsUnlock = web && includeApiKeys && Object.values(prepared).some(p => p.apiKey);
+        if (needsUnlock && model?.storage !== WebModelStorage.Unlocked) {
+          throw new ProviderTransferError(ProviderTransferErrorCode.StorageRequired);
+        }
+        const json = await buildProvidersExport(prepared, {
+          includeApiKeys, password, ...(needsUnlock ? { encrypt: webEncryptProviders(unlockPassword) } : {}),
+        });
         if (operation !== generation.current) return;
         downloadProviders(json);
       } else {
-        const next = await importProviders(dialog.parsed, snapshot, password);
+        const next = await importProviders(dialog.parsed, snapshot, password, web);
         if (operation !== generation.current) return;
         if (snapshot !== latestProviders.current) throw new ProviderTransferError(ProviderTransferErrorCode.ConfigurationChanged);
-        onImport(next, dialog.parsed.legacy);
+        await onImport(next, dialog.parsed.legacy);
+        if (operation !== generation.current) return;
       }
       close();
     } catch (error) {

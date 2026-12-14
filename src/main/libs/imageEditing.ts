@@ -3,8 +3,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { type NativeImage, nativeImage } from 'electron';
-
 import { imageGenerationSize, validImageSize } from '../../shared/imageEditing/geometry';
 import { imageEditMessageSnapshot } from '../../shared/imageEditing/messageSnapshot';
 import { imageEditPrompt } from '../../shared/imageEditing/prompts';
@@ -28,7 +26,22 @@ import { applyForegroundMatte } from './imageEditingMatte';
 import type { PersistedGeneratedImageAsset } from './mediaAssetPersistence';
 import { hasTransparentPixels } from './mediaReferenceNormalizer';
 
+type ImageSize = { width: number; height: number };
+export interface EditingImage {
+  isEmpty(): boolean;
+  getSize(): ImageSize;
+  toBitmap(): Buffer;
+  toPNG(): Buffer;
+  toJPEG(quality: number): Buffer;
+  crop(rect: ImageSize & { x: number; y: number }): EditingImage;
+  resize(size: ImageSize & { quality?: 'best' }): EditingImage;
+}
+export interface EditingImageCodec {
+  createFromBuffer(bytes: Buffer): EditingImage | Promise<EditingImage>;
+  createFromBitmap(bytes: Buffer, size: ImageSize): EditingImage;
+}
 interface ImageEditingDependencies {
+  codec?: EditingImageCodec;
   directory: string;
   captureFile?: LibraryFileAccessPolicy['capture'];
   captureSession?: (id: string) => () => void;
@@ -45,7 +58,7 @@ const IMAGE_EDIT_JPEG_QUALITY = 95;
 export class ImageEditResultError extends Error {}
 interface ImageEditingSession { versions: ImageVersion[]; requests: ImageEditRequest[] }
 
-function imageHasTransparency(info: { mime: string; image: NativeImage }): boolean {
+function imageHasTransparency(info: { mime: string; image: EditingImage }): boolean {
   return info.mime !== 'image/jpeg' && hasTransparentPixels(info.image.toBitmap());
 }
 
@@ -64,9 +77,10 @@ function inspectHeader(bytes: Buffer) {
   return header;
 }
 
-function inspect(bytes: Buffer) {
+async function inspect(bytes: Buffer, codec?: EditingImageCodec) {
   const header = inspectHeader(bytes);
-  const image = nativeImage.createFromBuffer(bytes);
+  const images = codec ?? (await import('electron')).nativeImage;
+  const image = await images.createFromBuffer(bytes);
   const { width, height } = image.getSize();
   if (image.isEmpty() || !validImageSize(width, height)) throw new Error(t('imageEditTooLarge'));
   return { ...header, image, width, height };
@@ -133,7 +147,7 @@ export class ImageEditingService {
     }
     const bytes = input.filePath ? await this.readFile(input.filePath) : imageBytes(input.dataUrl ?? '');
     assertCurrent?.();
-    const info = inspect(bytes);
+    const info = await inspect(bytes, this.deps.codec);
     const id = crypto.createHash('sha256').update(input.sessionId).update(input.filePath ?? '').update(bytes).digest('hex');
     const existing = state.versions.find(v => v.id === id);
     if (existing) return this.read({ sessionId: input.sessionId, versionId: id });
@@ -154,7 +168,7 @@ export class ImageEditingService {
     const version = this.version(input.sessionId, input.versionId);
     const bytes = await this.readFile(version.filePath);
     assertCurrent?.();
-    const info = inspect(bytes);
+    const info = await inspect(bytes, this.deps.codec);
     return { version, dataUrl: `data:${info.mime};base64,${bytes.toString('base64')}` };
   }
 
@@ -166,7 +180,7 @@ export class ImageEditingService {
     const assertCurrent = this.deps.captureSession?.(input.sessionId);
     if (input.operation !== ImageEditOperation.Markup && input.operation !== ImageEditOperation.Resize) throw new Error(t('imageEditFailed'));
     const source = this.version(input.sessionId, input.sourceId);
-    const info = inspect(imageBytes(input.dataUrl));
+    const info = await inspect(imageBytes(input.dataUrl), this.deps.codec);
     const hasAlpha = imageHasTransparency(info);
     const id = crypto.randomUUID();
     const extension = hasAlpha ? 'png' : 'jpg';
@@ -191,14 +205,14 @@ export class ImageEditingService {
     if (input.operation === ImageEditOperation.Reframe && !(IMAGE_EDIT_RATIOS as readonly string[]).includes(input.aspectRatio ?? '')) throw new Error(t('imageEditFailed'));
     const id = crypto.randomUUID();
     const sourceBytes = await this.readFile(source.filePath);
-    const sourceInfo = inspect(sourceBytes);
+    const sourceInfo = await inspect(sourceBytes, this.deps.codec);
     const sourceHasAlpha = imageHasTransparency(sourceInfo);
     assertCurrent?.();
     const sourceSnapshot = await this.privateFile(input.sessionId, `${id}-source.${sourceInfo.extension}`, sourceBytes);
     let guidePath: string | undefined;
     let eraseCrop: ImageEditCrop | undefined;
     if (input.operation === ImageEditOperation.Markup || input.operation === ImageEditOperation.Erase) {
-      const info = inspect(imageBytes(input.guideDataUrl ?? ''));
+      const info = await inspect(imageBytes(input.guideDataUrl ?? ''), this.deps.codec);
       if (info.width !== source.width || info.height !== source.height) throw new Error(t('imageEditInvalidSize'));
       const bounds = input.operation === ImageEditOperation.Erase ? imageMaskBounds(info.image.toBitmap(), info.width) : undefined;
       if (input.operation === ImageEditOperation.Erase && !bounds) throw new Error(t('imageEditFailed'));
@@ -275,7 +289,7 @@ export class ImageEditingService {
       const scale = input.preview ? Math.min(1, 512 / Math.max(width, height)) : 1;
       if (scale === 1) return { width, height, file: { bytes, mime } };
       const size = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
-      return { width, height, file: { bytes: inspect(bytes).image.resize(size).toPNG(), mime: 'image/png' } };
+      return { width, height, file: { bytes: (await inspect(bytes, this.deps.codec)).image.resize(size).toPNG(), mime: 'image/png' } };
     };
     const source = await read(request.source.filePath);
     const images: ImageEditSnapshotImages = { image: source.file };
@@ -322,9 +336,10 @@ export class ImageEditingService {
   /** Applies a raw model output to the immutable source: a matte becomes a cutout, an erase close-up is blended back. */
   private async compose(
     request: ImageEditRequest,
-    output: NativeImage,
-    original: ReturnType<typeof inspect>,
-  ): Promise<{ image: NativeImage; hasAlpha: boolean }> {
+    output: EditingImage,
+    original: Awaited<ReturnType<typeof inspect>>,
+  ): Promise<{ image: EditingImage; hasAlpha: boolean }> {
+    const nativeImage = this.deps.codec ?? (await import('electron')).nativeImage;
     const size = { width: original.width, height: original.height };
     let bytes: Uint8Array;
     if (request.operation === ImageEditOperation.RemoveBackground) {
@@ -334,7 +349,7 @@ export class ImageEditingService {
       return { image: nativeImage.createFromBitmap(Buffer.from(bytes), size), hasAlpha: true };
     } else {
       if (!request.guidePath) throw new ImageEditResultError(t('imageEditFailed'));
-      const mask = inspect(await this.readFile(request.guidePath));
+      const mask = await inspect(await this.readFile(request.guidePath), this.deps.codec);
       // Requests staged before close-ups existed sent the full image.
       const crop = request.eraseCrop ?? { x: 0, y: 0, ...size };
       const patch = output.resize({ width: crop.width, height: crop.height, quality: 'best' });
@@ -361,9 +376,9 @@ export class ImageEditingService {
       const existing = this.session(request.source.sessionId).versions.find(v => v.requestId === request.id && v.taskId === taskId && v.outputIndex === index);
       if (existing) { finalized.push(resultAsset(asset, existing.filePath)); continue; }
       let filePath = asset.filePath;
-      let info = inspect(await this.readFile(filePath));
+      let info = await inspect(await this.readFile(filePath), this.deps.codec);
       if (composed) {
-        const original = inspect(await this.readFile(request.source.filePath));
+        const original = await inspect(await this.readFile(request.source.filePath), this.deps.codec);
         const { image, hasAlpha } = await this.compose(request, info.image, original);
         const kind = request.operation === ImageEditOperation.RemoveBackground ? 'cutout' : 'erase';
         const extension = hasAlpha ? 'png' : 'jpg';

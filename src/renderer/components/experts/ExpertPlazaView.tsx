@@ -95,7 +95,7 @@ const ExpertPlazaView: React.FC<ExpertPlazaViewProps> = ({ onSummon, initialRequ
     setLoadFailed(false);
     const startedAt = Date.now();
     try {
-      const result = await agentService.loadExpertCatalog();
+      const result = await agentService.loadExpertCatalog(true);
       if (!isLatestAsyncRequest(loadRequestIdRef, requestId)) return;
       await agentService.loadAgents();
       if (!isLatestAsyncRequest(loadRequestIdRef, requestId)) return;

@@ -517,7 +517,7 @@ const RECENT_PROVIDER_MODEL_MIGRATIONS: Record<string, {
   },
 };
 
-const markCurrentProviderModelMigrationsApplied = (
+export const markCurrentProviderModelMigrationsApplied = (
   versions: AppConfig['providerModelMigrationVersions'],
 ): NonNullable<AppConfig['providerModelMigrationVersions']> => {
   const nextVersions = { ...(versions ?? {}) };
@@ -622,7 +622,7 @@ const omitLegacyVoiceInputConfig = (config: AppConfig): AppConfig => {
   return nextConfig;
 };
 
-const hydrateStoredConfig = (storedConfig: AppConfig): AppConfig => {
+export const hydrateStoredConfig = (storedConfig: AppConfig): AppConfig => {
   const storedWithoutLegacyVoiceInput = omitLegacyVoiceInputConfig(storedConfig);
   const hasAppliedRemovedModelsMigration =
     (storedConfig.removedProviderModelsMigrationVersion ?? 0) >= REMOVED_PROVIDER_MODELS_MIGRATION_VERSION;

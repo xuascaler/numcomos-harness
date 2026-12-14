@@ -10,6 +10,7 @@ import { pptCoverTranslations } from '../../shared/pptCreation/coverCopy';
 import { modelContextWindowTranslations } from '../../shared/providers/contextWindowCopy';
 import { remoteAgentSettingsTranslations } from '../../shared/remote/agentSettingsCopy';
 import { remoteAnnotationTranslations } from '../../shared/remote/annotationCopy';
+import { webCopy } from '../web/copy';
 import { configService } from './config';
 
 // 支持的语言类型
@@ -18,6 +19,7 @@ export type LanguageType = 'zh' | 'en';
 // 语言文本映射
 const translations: Record<LanguageType, Record<string, string>> = {
   zh: {
+    ...webCopy.zh,
     accountSessionChanged: '账号已切换，请重试。',
     coworkApproveOnce: '允许本次',
     coworkApproveAlways: '始终允许',
@@ -6311,6 +6313,7 @@ const translations: Record<LanguageType, Record<string, string>> = {
     workspaceDiffIncomplete: '部分文件超出读取限额，行数统计不完整。',
   },
   en: {
+    ...webCopy.en,
     accountSessionChanged: 'The account changed. Please try again.',
     coworkApproveOnce: 'Allow once',
     coworkApproveAlways: 'Always allow',

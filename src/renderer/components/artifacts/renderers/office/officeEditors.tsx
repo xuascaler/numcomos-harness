@@ -16,6 +16,7 @@ import { DocxPreview } from './word/DocxPreview';
 
 const t = (key: string) => i18nService.t(key);
 const WordPanel = lazy(() => import('./word/WordPanel'));
+const WordFileEditor = lazy(() => import('./word/WordFileEditor'));
 const SheetFileEditor = lazy(() => import('./sheet/SheetFileEditor'));
 const SlidesFileEditor = lazy(() => import('./slides/SlidesFileEditor'));
 
@@ -46,12 +47,13 @@ const OFFICE_EDITOR_VIEWS: Record<OfficeEditorId, OfficeEditorView> = {
   [OfficeEditorId.Word]: {
     loading: 'wordLoading',
     preview: artifact => <DocxPreview artifact={artifact} />,
-    editor: ({ artifact, filePath, selectedTextContext }) => (
-      <WordPanel key={filePath} filePath={filePath}
+    editor: ({ artifact, filePath, preview, selectedTextContext }) => {
+      const Word = 'webWorkspace' in window.electron.artifact ? WordFileEditor : WordPanel;
+      return <Word key={filePath} filePath={filePath} preview={preview}
         onAddToChat={selectedTextContext?.enabled
           ? text => selectedTextContext.onAddSelectedText(artifactSnippet(artifact, CoworkSelectedTextSource.ArtifactWord, text))
-          : undefined} />
-    ),
+          : undefined} />;
+    },
   },
   [OfficeEditorId.Sheet]: {
     loading: 'sheetLoading',
@@ -83,9 +85,10 @@ export function officeDocumentView(artifact: Artifact, selectedTextContext?: Art
   const editor = officeEditorForPath(artifact.fileName || artifact.filePath || '');
   if (!editor) return null;
   const view = OFFICE_EDITOR_VIEWS[editor.id];
+  const web = window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
   if (!artifact.filePath || !officeBridge(editor.id)
-    || (editor.id === OfficeEditorId.Word && !window.electron?.artifact?.wordPanel)) return view.preview(artifact);
-  return (
+    || (editor.id === OfficeEditorId.Word && !web && !window.electron?.artifact?.wordPanel)) return view.preview(artifact);
+  const content = (
     <Suspense fallback={<div className="p-6 text-sm opacity-60">{t(view.loading)}</div>}>
       {view.editor({
         artifact,
@@ -95,4 +98,5 @@ export function officeDocumentView(artifact: Artifact, selectedTextContext?: Art
       })}
     </Suspense>
   );
+  return web ? <div className="h-full w-full min-h-0" data-web-office-path={artifact.filePath}>{content}</div> : content;
 }

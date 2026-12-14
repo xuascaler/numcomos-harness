@@ -1,5 +1,3 @@
-import { app, session } from 'electron';
-
 function linkAbortSignal(source: AbortSignal, controller: AbortController): void {
   if (source.aborted) {
     controller.abort();
@@ -9,7 +7,11 @@ function linkAbortSignal(source: AbortSignal, controller: AbortController): void
 }
 
 export async function fetchWithSystemProxy(url: string, options: RequestInit = {}): Promise<Response> {
-  if (app.isReady()) {
+  // The local web host uses the same IM adapters in a plain Node process.
+  // Loading the Electron package there can trigger an unnecessary binary download.
+  if (process.versions.electron) {
+    const { app, session } = await import('electron');
+    if (!app.isReady()) return fetch(url, options);
     try {
       return await session.defaultSession.fetch(url, options);
     } catch (error) {

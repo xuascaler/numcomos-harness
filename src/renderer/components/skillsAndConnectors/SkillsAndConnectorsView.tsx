@@ -55,6 +55,7 @@ const SkillsAndConnectorsView: React.FC<SkillsAndConnectorsViewProps> = ({
   updateBadge,
   skillsReadOnly,
 }) => {
+  const sections = SKILLS_CONNECTORS_SECTION_ORDER;
   const isMac = window.electron.platform === 'darwin';
   const isWindows = window.electron.platform === 'win32';
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -111,7 +112,7 @@ const SkillsAndConnectorsView: React.FC<SkillsAndConnectorsViewProps> = ({
           aria-label={i18nService.t('skillsAndConnectors')}
           className="non-draggable flex items-center gap-1"
         >
-          {SKILLS_CONNECTORS_SECTION_ORDER.map((section) => {
+          {sections.map((section) => {
             const isActive = activeSection === section;
             const Icon = SECTION_ICONS[section];
             return (

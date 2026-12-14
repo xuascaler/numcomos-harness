@@ -19,6 +19,7 @@ interface MessageSpeechButtonProps {
 
 export default function MessageSpeechButton({ messageId, content, className }: MessageSpeechButtonProps) {
   const isLoggedIn = useSelector((state: RootState) => state.auth.isLoggedIn);
+  const canRead = isLoggedIn || window.electron?.messageSpeech?.localPlayback;
   const playback = useSyncExternalStore(messageSpeechService.subscribe, messageSpeechService.getSnapshot, messageSpeechService.getSnapshot);
   const known = getCachedMessageSpeechAvailability(messageId, content);
   const [checked, setChecked] = useState<{ content: string; speakable: boolean }>();
@@ -34,7 +35,7 @@ export default function MessageSpeechButton({ messageId, content, className }: M
   const active = playback.messageId === messageId && isSpeechActive(playback.status);
   const loading = active && playback.status === SpeechStatus.Loading;
   const label = i18nService.t(loading ? 'coworkReadAloudPreparing' : active ? 'coworkReadAloudStop'
-    : !isLoggedIn ? 'coworkReadAloudLoginHint' : 'coworkReadAloud');
+    : !canRead ? 'coworkReadAloudLoginHint' : 'coworkReadAloud');
 
   return (
     <MessageActionButton
@@ -46,7 +47,7 @@ export default function MessageSpeechButton({ messageId, content, className }: M
       onClick={event => {
         event.stopPropagation();
         if (active) messageSpeechService.stop();
-        else if (!isLoggedIn) messageSpeechService.requestLogin();
+        else if (!canRead) messageSpeechService.requestLogin();
         else messageSpeechService.toggle(messageId, getMessageSpeechText(content));
       }}
     >

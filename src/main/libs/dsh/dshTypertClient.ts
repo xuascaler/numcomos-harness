@@ -30,6 +30,7 @@ export const DSH_REMOTE_EVENT_RESULT_ENDPOINT = '$events/result';
 const DSH_RECEIPT_ENDPOINT = '$events/lobster-result';
 const DSH_RECEIPT_CAPABILITIES_ENDPOINT = '$events/lobster-capabilities';
 export const DshWaterfallReceipt = { Applied: 'applied', Stale: 'stale', Unknown: 'unknown' } as const;
+export const DshWaterfallAction = { Next: 'next' } as const;
 export type DshWaterfallReceipt = typeof DshWaterfallReceipt[keyof typeof DshWaterfallReceipt];
 export const DshSocketErrorCode = {
   ConnectionReset: 'ECONNRESET',
@@ -656,7 +657,7 @@ export class DshTypertClient extends EventEmitter {
   private eventsAbort: AbortController | null = null;
 
   private readonly activeStreams = new Map<string, AsyncFrameQueue<PendingStreamFrame>>();
-  private readonly waterfallHandlers = new Map<string, DshWaterfallHandler>();
+  private readonly waterfallHandlers = new Map<string, Set<DshWaterfallHandler>>();
   private readonly activeWaterfallControllers = new Map<string, AbortController>();
 
   constructor(options: DshTypertClientOptions = {}) {
@@ -719,11 +720,11 @@ export class DshTypertClient extends EventEmitter {
   }
 
   onWaterfall(eventName: string, handler: DshWaterfallHandler): () => void {
-    this.waterfallHandlers.set(eventName, handler);
+    const handlers = this.waterfallHandlers.get(eventName) ?? new Set<DshWaterfallHandler>();
+    handlers.add(handler);
+    this.waterfallHandlers.set(eventName, handlers);
     return () => {
-      if (this.waterfallHandlers.get(eventName) === handler) {
-        this.waterfallHandlers.delete(eventName);
-      }
+      if (handlers.delete(handler) && !handlers.size) this.waterfallHandlers.delete(eventName);
     };
   }
 
@@ -1371,11 +1372,8 @@ export class DshTypertClient extends EventEmitter {
     const eventsAbort = new AbortController();
     this.eventsAbort = eventsAbort;
     const readyPromise = new Promise<void>((resolve, reject) => {
-      this.pumpForwardedEvents(eventsAbort.signal, resolve, reject).catch((error) => {
-        if (!this.disposed) {
-          this.emit('error', error);
-        }
-      });
+      void this.pumpForwardedEvents(eventsAbort.signal, resolve, reject)
+        .catch(error => this.reportEventFailure(error, eventsAbort.signal, DSH_REMOTE_EVENT_STREAM_ENDPOINT));
     });
     const readyTimeout = setTimeout(() => eventsAbort.abort(new Error('Timed out waiting for DSH events')), timeout);
     try {
@@ -1409,6 +1407,25 @@ export class DshTypertClient extends EventEmitter {
     }
   }
 
+  // Node throws on an unobserved 'error' event. These callbacks run outside
+  // the turn promise, so that throw would terminate every session in the host.
+  private reportEventFailure(error: unknown, signal: AbortSignal, endpoint: string): void {
+    if (this.disposed) return;
+    if (this.listenerCount('error')) {
+      try {
+        this.emit('error', error);
+      } catch {
+        console.warn('[DshTypertClient] Error listener failed');
+      }
+      return;
+    }
+    // Disconnects and authorization failures already have their own diagnostics.
+    // RPC errors can include response bodies, so only log the known endpoint.
+    if (!signal.aborted && !(error instanceof DshRemoteError && error.code === 'http/401')) {
+      console.warn(`[DshTypertClient] Forwarded event failed (${endpoint})`);
+    }
+  }
+
   private async pumpForwardedEvents(
     signal: AbortSignal,
     onReady: () => void,
@@ -1434,7 +1451,7 @@ export class DshTypertClient extends EventEmitter {
             onReady();
             continue;
           }
-          const err = new Error(`Expected $events ready frame, received: ${JSON.stringify(frame)}`);
+          const err = new Error('Expected $events ready frame');
           resolvedReady = true;
           onReadyFail(err);
           return;
@@ -1469,14 +1486,13 @@ export class DshTypertClient extends EventEmitter {
             frame.agentId,
             frame.request as Record<string, unknown>,
             signal,
-          );
+          ).catch(error => this.reportEventFailure(error, signal, DSH_REMOTE_EVENT_STREAM_ENDPOINT));
         }
       }
+      if (!resolvedReady) onReadyFail(new Error('$events ended before ready'));
     } catch (error) {
-      if (!resolvedReady) {
-        resolvedReady = true;
-        onReadyFail(error instanceof Error ? error : new Error(String(error)));
-      }
+      if (!resolvedReady) onReadyFail(error instanceof Error ? error : new Error(String(error)));
+      else if (!signal.aborted) throw error;
     }
   }
 
@@ -1496,10 +1512,13 @@ export class DshTypertClient extends EventEmitter {
     const delivery = new Promise<DshWaterfallReceipt>(resolve => { confirm = resolve; });
     let requiresReceipt = false;
     controller.signal.addEventListener('abort', () => confirm?.(DshWaterfallReceipt.Unknown), { once: true });
-    let outcome: DshWaterfallOutcome = { kind: 'next' };
+    let outcome: DshWaterfallOutcome = { kind: DshWaterfallAction.Next };
     try {
-      const handler = this.waterfallHandlers.get(event);
-      if (handler) {
+      // Several Agent adapters may share one gateway. Only the owner can
+      // answer. If all yield, forward a single "next" to the native DSH tab.
+      const handlers = this.waterfallHandlers.get(event);
+      for (const handler of handlers ? [...handlers].reverse() : []) {
+        if (controller.signal.aborted || !handlers?.has(handler)) continue;
         outcome = await handler({
           event,
           eventId,
@@ -1508,6 +1527,7 @@ export class DshTypertClient extends EventEmitter {
           signal: controller.signal,
           confirmDelivery: () => { requiresReceipt = true; return delivery; },
         });
+        if (outcome.kind !== DshWaterfallAction.Next) break;
       }
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -1528,9 +1548,10 @@ export class DshTypertClient extends EventEmitter {
       return;
     }
 
+    const endpoint = requiresReceipt ? DSH_RECEIPT_ENDPOINT : DSH_REMOTE_EVENT_RESULT_ENDPOINT;
     try {
       const receipt = await this.call<{ eventId: string; applied: boolean } | undefined>(
-        requiresReceipt ? DSH_RECEIPT_ENDPOINT : DSH_REMOTE_EVENT_RESULT_ENDPOINT,
+        endpoint,
         {
           clientId: this.clientId,
           eventId,
@@ -1544,9 +1565,7 @@ export class DshTypertClient extends EventEmitter {
         : receipt.applied === true ? DshWaterfallReceipt.Applied : DshWaterfallReceipt.Stale);
     } catch (error) {
       confirm?.(DshWaterfallReceipt.Unknown);
-      if (!this.disposed) {
-        this.emit('error', error);
-      }
+      this.reportEventFailure(error, generationSignal, endpoint);
     }
   }
 

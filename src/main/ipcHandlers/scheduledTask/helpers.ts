@@ -1,3 +1,4 @@
+import type { ScheduledTaskChannelOption } from '../../../scheduledTask/types';
 import { RETAINED_IM_PLATFORM_LIST, RetainedImPlatform } from '../../../shared/dshEngine/hostConstants';
 import { DEFAULT_IM_INSTANCE_ID, resolveImAgentBinding } from '../../../shared/im/agentBinding';
 import { buildFeishuTopicConversationId, parseFeishuReplyRoute } from '../../../shared/im/feishuTopicRoute';
@@ -79,13 +80,14 @@ export function listScheduledTaskChannels(): Array<{
   accountId?: string;
   filterAccountId?: string;
 }> {
-  const manager = deps?.getIMGatewayManager();
-  const config = manager?.getConfig();
+  return scheduledTaskChannelsForConfig(deps?.getIMGatewayManager()?.getConfig());
+}
+
+/** Both Electron and the local web host use the same account selectors. */
+export function scheduledTaskChannelsForConfig(config?: Record<string, unknown> | null): ScheduledTaskChannelOption[] {
   if (!config) {
     return [...PlatformRegistry.channelOptions()];
   }
-
-  const configRecord = config as unknown as Record<string, unknown>;
 
   const enabledPlatforms = new Set<string>();
   // For multi-instance platforms: collect per-instance info (accountId + name).
@@ -94,7 +96,7 @@ export function listScheduledTaskChannels(): Array<{
     Array<{ accountId: string; instanceName: string; filterAccountId?: string }>
   >();
 
-  for (const [key, value] of Object.entries(configRecord)) {
+  for (const [key, value] of Object.entries(config)) {
     if (!isConfigKeyEnabled(key, value)) continue;
     enabledPlatforms.add(key);
 

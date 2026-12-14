@@ -13,7 +13,6 @@ import path from 'path';
 import {
   BrowserCredentialLoginOutcome,
   type BrowserCredentialLoginState,
-  BrowserCredentialLoginTool,
   type BrowserCredentialSaveDecision,
   type BrowserCredentialSavePrompt,
 } from '../../shared/browserCredentials/constants';
@@ -29,7 +28,6 @@ import {
   BrowserDisplayMode,
   type BrowserWebAccessConfig,
   buildBrowserSearchUrl,
-  normalizeBrowserHostnamePolicyList,
   normalizeBrowserWebAccessConfig,
 } from '../../shared/browserWebAccess/constants';
 import type { BrowserPasskeyRequest } from '../../shared/browserWebAccess/passkeys';
@@ -52,32 +50,13 @@ import {
   selectAgentBrowserPagesToHibernate,
   selectAgentBrowserPagesToReclaim,
 } from './agentBrowserPageRetention';
+import { BrowserMcpTool, isBlockedAgentBrowserUrl } from './agentBrowserPolicy';
 import type {
   BrowserToolRequest,
   BrowserToolResponse,
 } from './mcpBridgeServer';
 
-export const BrowserMcpTool = {
-  ListPages: 'list_pages',
-  NewPage: 'new_page',
-  SelectPage: 'select_page',
-  ClosePage: 'close_page',
-  NavigatePage: 'navigate_page',
-  TakeSnapshot: 'take_snapshot',
-  TakeScreenshot: 'take_screenshot',
-  Click: 'click',
-  Fill: 'fill',
-  FillForm: 'fill_form',
-  Hover: 'hover',
-  Drag: 'drag',
-  UploadFile: 'upload_file',
-  PressKey: 'press_key',
-  ResizePage: 'resize_page',
-  HandleDialog: 'handle_dialog',
-  EvaluateScript: 'evaluate_script',
-  WaitFor: 'wait_for',
-  LoginWithSavedCredential: BrowserCredentialLoginTool.Name,
-} as const;
+export { BrowserMcpTool, isBlockedAgentBrowserUrl };
 
 export const BrowserCdpCommand = {
   GetFullAXTree: 'Accessibility.getFullAXTree',
@@ -266,26 +245,6 @@ const DENIED_PERMISSION_CHECKS: ReadonlySet<string> = new Set([
   'usb',
   'window-management',
 ]);
-
-export const isBlockedAgentBrowserUrl = (url: string, config: BrowserWebAccessConfig): boolean => {
-  if (url === DEFAULT_PAGE_URL) return false;
-  let hostname: string;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
-    hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  } catch {
-    return true;
-  }
-
-  return normalizeBrowserHostnamePolicyList(config.blockedHostnames).some(entry => {
-    if (entry.startsWith('*.')) {
-      const suffix = entry.slice(1);
-      return hostname.endsWith(suffix) && hostname.length > suffix.length;
-    }
-    return hostname === entry || (entry.startsWith('www.') && hostname === entry.slice(4));
-  });
-};
 
 const toSnapshotScalar = (value: unknown): string | number | boolean | undefined => {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {

@@ -679,10 +679,7 @@ export class DshHostManager extends EventEmitter {
   private webSearchHandler: DshBridgeWebSearchHandler | null = null;
 
   // Cached sync payloads replayed automatically after any restart.
-  private lastProvidersPayload: {
-    providers: DshHostProviderSpec[];
-    virtualAliases?: Record<string, { provider: string; model: string }>;
-  } | null = null;
+  private lastProvidersPayload: Parameters<DshHostManager['syncProviders']>[0] | null = null;
   private syncedProviderIds = new Set<string>();
   private knownPluginModelProviderIds = new Set<string>();
   private pluginModelsCache: DshPluginModelCatalogSnapshot | null = null;
@@ -986,6 +983,7 @@ export class DshHostManager extends EventEmitter {
   async syncProviders(payload: {
     providers: DshHostProviderSpec[];
     virtualAliases?: Record<string, { provider: string; model: string }>;
+    initialWebModel?: { provider: string; model: string };
   }): Promise<Record<string, unknown>> {
     this.lastProvidersPayload = payload;
     this.syncedProviderIds = new Set(

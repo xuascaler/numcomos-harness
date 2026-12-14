@@ -1,3 +1,5 @@
+export const PUBLIC_KIT_STORE_URL = 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/kit-store';
+
 export const KitReferenceKind = {
   Kit: 'kit',
 } as const;

@@ -11,10 +11,15 @@ import type { Agent, CoworkStore, CreateAgentRequest, UpdateAgentRequest } from 
 import { assertAgentProfileEditAllowed, assertAgentSettingsLocalWriteAllowed } from './libs/agentSettingsConversation/runtime';
 import { presetToCreateRequest } from './presetAgents';
 
+export type AgentStorePort = Pick<CoworkStore, 'assertAgentAccess' | 'listVisibleAgents' | 'getVisibleAgent'
+  | 'getAgent' | 'createAgent' | 'updateAgent' | 'reorderAgents' | 'deleteAgent' | 'updatePresetAgentAvatar'> & {
+    agentOwnership: Pick<CoworkStore['agentOwnership'], 'get'>;
+  };
+
 /** Renderer-facing CRUD; internal runtime consumers continue to use raw CoworkStore reads. */
 export class AgentManager {
   constructor(
-    private readonly store: CoworkStore,
+    private readonly store: AgentStorePort,
     private readonly loadCatalog: () => Promise<ExpertCatalog>,
     private readonly getOwner: () => RemoteOwner | null = () => null,
   ) {}

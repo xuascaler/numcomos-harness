@@ -134,6 +134,26 @@ export function canonicalizeProviderId(rawId) {
   return PROVIDER_ID_ALIASES[trimmed] ?? trimmed;
 }
 
+// First launch of the local web view may precede any session/selectModel.
+// Respect both profile overrides and a usable native deployment default.
+export async function seedWebDefault(ctx, registeredRoutes, requested) {
+  const provider = canonicalizeProviderId(requested?.provider);
+  const model = requested?.model;
+  if (!registeredRoutes.includes(provider) || typeof model !== 'string' || !model) return;
+  const defaults = ctx.get('agentDefaultModel');
+  const current = defaults?.currentSelection();
+  if (current?.provider !== 'deepseek-official' || current.model !== 'deepseek-flash') return;
+  if (!(await ctx.llm.listModels(provider)).some(entry => entry.id === model)) return;
+  if (ctx.llm.listProviders().some(entry => entry.id === current.provider)
+    && (await ctx.llm.listModels(current.provider)).some(entry => entry.id === current.model)) return;
+  const row = ctx.get('configEditor')?.configuration().find(item => item.entry.options.id === 'agent-default-model');
+  if (!row || Object.keys(row.override).length || row.inherited.provider !== current.provider
+    || row.inherited.model !== current.model) return;
+  const latest = defaults.currentSelection();
+  if (latest.provider !== current.provider || latest.model !== current.model || latest.reasoningEffort) return;
+  await defaults.saveSelection({ provider, model });
+}
+
 /**
  * Normalize a provider/model API format identifier into a pi-ai protocol key.
  * @param {unknown} rawApi

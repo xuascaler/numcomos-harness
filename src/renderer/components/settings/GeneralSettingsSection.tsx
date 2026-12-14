@@ -6,6 +6,7 @@ import ThemedSelect from '../ui/ThemedSelect';
 import DefaultPermissionModeSettingRow from './DefaultPermissionModeSettingRow';
 import { SettingsGroup, SettingsRow, SettingsToggleRow } from './SettingsLayout';
 import { SETTINGS_DESCRIPTION_TEXT, SETTINGS_ITEM_TITLE_TEXT } from './settingsTypography';
+import { openWebModelSettings } from './webModelNavigation';
 
 interface GeneralSettingsSectionProps {
   language: LanguageType;
@@ -56,6 +57,8 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
   isUpdatingUseSystemProxy = false,
   onToggleUseSystemProxy,
 }) => {
+  const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const [grant, setGrant] = React.useState(() => typeof Notification === 'undefined' ? undefined : Notification.permission);
   const showSystemNotificationHint = window.electron.platform === 'win32'
     || (window.electron.platform === 'darwin' && !import.meta.env.DEV);
 
@@ -86,6 +89,15 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
         <SettingsRow>
           <DefaultPermissionModeSettingRow />
         </SettingsRow>
+
+        {web && <SettingsRow>
+            <div className="flex items-center justify-between gap-4">
+              <p className={`${SETTINGS_DESCRIPTION_TEXT} text-secondary`}>{i18nService.t('webWorkspacePolicy')}</p>
+              <button type="button" className="shrink-0 text-sm font-medium text-primary hover:underline" onClick={openWebModelSettings}>
+                {i18nService.t('webModel')}
+              </button>
+            </div>
+        </SettingsRow>}
 
         <SettingsRow>
           <SettingsToggleRow
@@ -125,6 +137,16 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
           )
         }
       >
+        {web && <SettingsRow>
+          <div className="flex items-center justify-between gap-4">
+            <p className={`${SETTINGS_DESCRIPTION_TEXT} text-secondary`}>{i18nService.t(!grant ? 'webNoticeUnavailable'
+              : grant === 'denied' ? 'webNoticeDenied' : 'webNoticeHint')}</p>
+            {grant && grant !== 'denied' && <button type="button" className="shrink-0 text-sm text-primary disabled:text-secondary"
+              disabled={grant === 'granted'} onClick={() => {
+                void Notification.requestPermission().then(setGrant).catch(() => setGrant(undefined));
+              }}>{i18nService.t(grant === 'granted' ? 'webNoticeGranted' : 'webNoticeAllow')}</button>}
+          </div>
+        </SettingsRow>}
         <SettingsRow>
           <div>
             <div className="flex items-center justify-between gap-4">
@@ -172,7 +194,7 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
       </SettingsGroup>
 
       <SettingsGroup title={i18nService.t('settingsGroupAppAndNetwork')}>
-        <SettingsRow>
+        {!web && <SettingsRow>
           <SettingsToggleRow
             title={i18nService.t('autoLaunch')}
             description={i18nService.t('autoLaunchDescription')}
@@ -180,29 +202,29 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
             disabled={isUpdatingAutoLaunch}
             onToggle={onToggleAutoLaunch}
           />
-        </SettingsRow>
+        </SettingsRow>}
 
-        <SettingsRow>
+        {(!web || 'wakeLock' in navigator) && <SettingsRow>
           <SettingsToggleRow
             title={i18nService.t('preventSleep')}
-            description={i18nService.t('preventSleepDescription')}
+            description={i18nService.t(web ? 'webScreenHint' : 'preventSleepDescription')}
             checked={preventSleep}
             disabled={isUpdatingPreventSleep}
             onToggle={onTogglePreventSleep}
           />
-        </SettingsRow>
+        </SettingsRow>}
 
         <SettingsRow>
           <SettingsToggleRow
             title={i18nService.t('quitConfirmation')}
-            description={i18nService.t('quitConfirmationDescription')}
+            description={i18nService.t(web ? 'webConfirmHint' : 'quitConfirmationDescription')}
             checked={quitConfirmation}
             disabled={isUpdatingQuitConfirmation}
             onToggle={onToggleQuitConfirmation}
           />
         </SettingsRow>
 
-        <SettingsRow>
+        {!web && <SettingsRow>
           <SettingsToggleRow
             title={i18nService.t('useSystemProxy')}
             description={i18nService.t('useSystemProxyDescription')}
@@ -210,7 +232,7 @@ const GeneralSettingsSection: React.FC<GeneralSettingsSectionProps> = ({
             disabled={isUpdatingUseSystemProxy}
             onToggle={onToggleUseSystemProxy}
           />
-        </SettingsRow>
+        </SettingsRow>}
       </SettingsGroup>
     </div>
   );

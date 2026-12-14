@@ -12,7 +12,7 @@ import { mcpCategories, neteaseMailEntry, selectMarketplaceRegistry, supportedMa
 import { isTestModeEnabled } from '../../services/endpoints';
 import { i18nService } from '../../services/i18n';
 import { mcpService } from '../../services/mcp';
-import { buildOAuthRegistryInstallData, isOAuthRegistryEntry } from '../../services/mcpMarketplaceInstall';
+import { buildOAuthRegistryInstallData, convertMarketplaceToRegistry, isOAuthRegistryEntry } from '../../services/mcpMarketplaceInstall';
 import {
   buildInstalledMcpItems,
   getRegistryEntryDisplayName,
@@ -171,7 +171,8 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
   const [skillsLoaded, setSkillsLoaded] = useState(false);
   const [serversLoaded, setServersLoaded] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<McpTab>(MCP_TAB_ORDER[0]);
+  const webWorkspace = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const [activeTab, setActiveTab] = useState<McpTab>(webWorkspace ? McpTab.Installed : MCP_TAB_ORDER[0]);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [actionError, setActionError] = useState('');
@@ -231,14 +232,17 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
   }, []);
   useEffect(() => cancelConnectionAttempt, [cancelConnectionAttempt]);
   const [detailTarget, setDetailTarget] = useState<DetailTarget | null>(null);
-  const [initialCache] = useState(() => mcpService.getCachedMarketplace());
+  const [initialCache] = useState(() => webWorkspace ? null : mcpService.getCachedMarketplace());
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const browseCatalog = !webWorkspace || activeTab === McpTab.Marketplace;
   const [dynamicRegistry, setDynamicRegistry] = useState<McpRegistryEntry[]>(() =>
-    initialCache?.registry ?? selectMarketplaceRegistry(undefined, isTestModeEnabled()),
+    webWorkspace ? [] : initialCache?.registry ?? selectMarketplaceRegistry(undefined, isTestModeEnabled()),
   );
   const installedRegistry = useMemo(() => {
+    if (webWorkspace) return dynamicRegistry;
     const listedIds = new Set(dynamicRegistry.map(entry => entry.id));
     return [...dynamicRegistry, ...supportedMarketplaceEntries.filter(entry => !listedIds.has(entry.id))];
-  }, [dynamicRegistry]);
+  }, [dynamicRegistry, webWorkspace]);
   const [dynamicCategories, setDynamicCategories] = useState<ReadonlyArray<{ id: string; key: string; name_zh?: string; name_en?: string }>>(() =>
     initialCache ? buildCategoryOptions(initialCache.categories) : mcpCategories,
   );
@@ -339,8 +343,25 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
   }, [dispatch, refreshOAuthStates]);
 
   useEffect(() => {
+    if (!browseCatalog) return;
     let isActive = true;
     const fetchMarketplace = async () => {
+      if (webWorkspace) {
+        setLoadingCatalog(true);
+        setActionError('');
+        try {
+          const { data } = await window.electron.mcp.fetchMarketplace();
+          if (!isActive) return;
+          if (!data) throw new Error();
+          setDynamicRegistry(convertMarketplaceToRegistry(data.servers));
+          setDynamicCategories(data.categories.length ? buildCategoryOptions(data.categories) : mcpCategories);
+        } catch {
+          if (isActive) setActionError(i18nService.t('webMcpCatalogFailed'));
+        } finally {
+          if (isActive) setLoadingCatalog(false);
+        }
+        return;
+      }
       const result = await mcpService.fetchMarketplace();
       if (!isActive) return;
       if (!result) return;
@@ -349,7 +370,7 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
     };
     fetchMarketplace();
     return () => { isActive = false; };
-  }, []);
+  }, [webWorkspace, browseCatalog]);
 
   // Re-read OAuth state whenever the set of OAuth servers (or their identity) changes.
   const oauthServerSignature = useMemo(
@@ -877,6 +898,13 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
   };
 
   const handleInstallFromRegistry = (entry: McpRegistryEntry) => {
+    if (webWorkspace) {
+      setDetailTarget(null);
+      setEditingServer(null);
+      setInstallingRegistry(entry);
+      setIsFormOpen(true);
+      return;
+    }
     if (entry.oauthProvider === McpManagedProvider.NeteaseMail) {
       setDetailTarget(null);
       setIsMailConnectionOpen(true);
@@ -1169,7 +1197,7 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
       });
       // A hand-added server lands in Installed, so go show it. Installing from
       // the marketplace leaves the user where they were browsing.
-      if (!isRegistryInstall) setActiveTab(McpTab.Installed);
+      if (!isRegistryInstall || webWorkspace) setActiveTab(McpTab.Installed);
     }
     handleCloseForm();
   };
@@ -1711,7 +1739,7 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
         />
       );
     }
-    if (entry.transportType === 'skill' || isOAuthRegistryEntry(entry)) {
+    if (!webWorkspace && (entry.transportType === 'skill' || isOAuthRegistryEntry(entry))) {
       const cli = entry.transportType === 'skill';
       const server = installedServers.find(isOAuthRemoteServer);
       const authorized = Boolean(server && getOAuthPhase(server) === OAuthPhase.SignedIn);
@@ -1828,7 +1856,7 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
             disabled={isConnecting}
             className={MCP_DETAIL_ACTION_CLASS}
           >
-            {getInstallActionLabel(entry, isConnecting)}
+            {webWorkspace ? i18nService.t('webMcpReview') : getInstallActionLabel(entry, isConnecting)}
           </button>
         )}
         footer={isInstalled && installedServers.length > 0 ? (
@@ -2000,7 +2028,7 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
           ) : (
             <div className="rounded-xl border border-dashed border-border px-4 py-10 text-center">
               <p className="mb-3 text-sm text-secondary">
-                {i18nService.t('mcpInstalledEmptyHint')}
+                {i18nService.t(webWorkspace ? 'webMcpNotice' : 'mcpInstalledEmptyHint')}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
@@ -2115,10 +2143,11 @@ const McpManager: React.FC<{ onReturnToTask?: (sessionId: string) => Promise<voi
       {/* ── Tab: Marketplace ────────────────────────────── */}
       {activeTab === McpTab.Marketplace && (
         <div>
+          {webWorkspace && <p className="mb-3 text-sm text-secondary">{i18nService.t('webMcpCatalogNotice')}</p>}
           <div className={CONNECTOR_GRID_CLASS}>
-            {filteredRegistry.length === 0 ? (
+            {loadingCatalog || filteredRegistry.length === 0 ? (
               <div className="col-span-full text-center py-12 text-sm text-secondary">
-                {i18nService.t('noMcpServersAvailable')}
+                {i18nService.t(loadingCatalog ? 'loading' : 'noMcpServersAvailable')}
               </div>
             ) : (
               filteredRegistry.map((entry) => {

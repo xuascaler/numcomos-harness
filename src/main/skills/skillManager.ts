@@ -26,6 +26,7 @@ import {
   syncSkinCreatorSkillOnStartup,
 } from '../skins/skinPackSkillResources';
 import { SqliteStore } from '../sqliteStore';
+import { buildLegacyEnvFromEmailAccount, migrateLegacyEmailConfig, normalizeEmailAccountsConfig, parseSkillEnvironment } from './emailAccounts';
 import { removeRetiredBundledSkills, removeRetiredSkillEntries, RETIRED_BUNDLED_SKILL_IDS } from './retiredBundledSkills';
 import {
   createSkillChangeBatch,
@@ -36,6 +37,8 @@ import {
 } from './skillChangeDiagnostics';
 import { loadSkillFrontmatterYaml } from './skillFrontmatter';
 import { resolveSkillInstallTarget, resolveWithin } from './skillInstallTarget';
+import { buildSkillRoutingPrompt, performSkillUpgrade } from './skillOperations';
+import { deriveNpmPackageBaseName, isNpmPackageSpec, parseClawhubUrl } from './skillPackageSources';
 import { readSkillWatchSnapshot, type SkillWatchSnapshot } from './skillWatchSnapshot';
 
 /**
@@ -1203,50 +1206,6 @@ const downloadGithubArchive = async (
 };
 
 /**
- * Check if a source string looks like an npm package spec.
- * Supports: package-name, @scope/package, package@version, @scope/package@version
- */
-const isNpmPackageSpec = (source: string): boolean => {
-  // Must not be a local path, URL, or GitHub shorthand (owner/repo)
-  if (source.startsWith('.') || source.startsWith('/') || source.startsWith('~')) return false;
-  try { new URL(source); return false; } catch { /* not a URL, good */ }
-
-  // Scoped package: @scope/name or @scope/name@version
-  if (/^@[\w-]+\/[\w.-]+(@[\w.^~>=<*-]+)?$/.test(source)) return true;
-  // Unscoped package: name or name@version (must not contain '/' which would be owner/repo)
-  if (/^[\w.-]+(@[\w.^~>=<*-]+)?$/.test(source) && !source.includes('/')) return true;
-
-  return false;
-};
-
-/**
- * Parse a clawhub.ai URL and extract the skill name.
- * Supports: /skills/{owner}/{name} and /skills/{name}
- */
-const parseClawhubUrl = (source: string): { name: string } | null => {
-  try {
-    const url = new URL(source);
-    if (url.hostname !== 'clawhub.ai' && url.hostname !== 'www.clawhub.ai') return null;
-    const segments = url.pathname.split('/').filter(Boolean);
-    // Format: /skills/{owner}/{name}
-    if (segments.length >= 3 && segments[0] === 'skills') {
-      return { name: segments[2] };
-    }
-    // Format: /skills/{name}
-    if (segments.length >= 2 && segments[0] === 'skills') {
-      return { name: segments[1] };
-    }
-    // Format: /{owner}/{name} (no /skills/ prefix)
-    if (segments.length >= 2) {
-      return { name: segments[1] };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-};
-
-/**
  * Resolve the bundled npx-cli.js path for running npx commands
  * without requiring a system Node.js installation.
  */
@@ -1429,11 +1388,6 @@ const downloadNpmPackage = async (spec: string, tempRoot: string): Promise<strin
     .map(name => path.join(extractDir, name))
     .filter(p => fs.statSync(p).isDirectory());
   return dirs[0] || extractDir;
-};
-
-/** `@scope/my-skill@1.2.0` → `my-skill` */
-const deriveNpmPackageBaseName = (spec: string): string => {
-  return spec.replace(/^@[^/]+\//, '').replace(/@.*$/, '');
 };
 
 const isRemoteZipUrl = (source: string): boolean => {
@@ -1815,29 +1769,7 @@ export class SkillManager {
   }
 
   buildAutoRoutingPrompt(): string | null {
-    const skills = this.listSkills();
-    const enabled = skills.filter(s => s.enabled && s.prompt);
-    if (enabled.length === 0) return null;
-
-    const skillEntries = enabled
-      .map(s => `  <skill><id>${s.id}</id><name>${s.name}</name><description>${s.description}</description><location>${s.skillPath}</location></skill>`)
-      .join('\n');
-
-    return [
-      '## Skills (mandatory)',
-      'Before replying: scan <available_skills> <description> entries.',
-      '- If exactly one skill clearly applies: read its SKILL.md at <location> with the Read tool, then follow it.',
-      '- If multiple could apply: choose the most specific one, then read/follow it.',
-      '- If none clearly apply: do not read any SKILL.md.',
-      '- IMPORTANT: If a description contains "Do NOT use" constraints, strictly respect them. If the user\'s request falls into a "Do NOT" category, treat that skill as non-matching — do NOT read its SKILL.md.',
-      '- For the selected skill, treat <location> as the canonical SKILL.md path.',
-      '- Resolve relative paths mentioned by that SKILL.md against its directory (dirname(<location>)), not the workspace root.',
-      'Constraints: never read more than one skill up front; only read additional skills if the first one explicitly references them.',
-      '',
-      '<available_skills>',
-      skillEntries,
-      '</available_skills>',
-    ].join('\n');
+    return buildSkillRoutingPrompt(this.listSkills());
   }
 
   detectSkillsFromOpenClaw(report: {
@@ -2440,7 +2372,7 @@ export class SkillManager {
       }
 
       // Safe — perform upgrade
-      this.performSkillUpgrade(matchingSkillDir, existingSkillDir);
+      performSkillUpgrade(matchingSkillDir, existingSkillDir);
 
       cleanupPathSafely(cleanupPath);
       cleanupPath = null;
@@ -2452,57 +2384,6 @@ export class SkillManager {
       cleanupPathSafely(cleanupPath);
       return { success: false, error: error instanceof Error ? error.message : 'Failed to upgrade skill' };
     }
-  }
-
-  private performSkillUpgrade(newSkillDir: string, existingSkillDir: string): void {
-    const upgradingDir = existingSkillDir + '.upgrading';
-
-    // Back up user-managed config files and _meta.json
-    let envBackup: Buffer | null = null;
-    let accountsBackup: Buffer | null = null;
-    let metaBackup: Buffer | null = null;
-    const envPath = path.join(existingSkillDir, '.env');
-    const accountsPath = path.join(existingSkillDir, 'accounts.json');
-    const metaPath = path.join(existingSkillDir, '_meta.json');
-    if (fs.existsSync(envPath)) {
-      envBackup = fs.readFileSync(envPath);
-    }
-    if (fs.existsSync(accountsPath)) {
-      accountsBackup = fs.readFileSync(accountsPath);
-    }
-    if (fs.existsSync(metaPath)) {
-      metaBackup = fs.readFileSync(metaPath);
-    }
-
-    // Atomic rename old dir to .upgrading backup
-    fs.renameSync(existingSkillDir, upgradingDir);
-
-    try {
-      // Copy new version to original path
-      cpRecursiveSync(newSkillDir, existingSkillDir);
-
-      // Restore user-managed config files and _meta.json
-      if (envBackup !== null) {
-        fs.writeFileSync(path.join(existingSkillDir, '.env'), envBackup);
-      }
-      if (accountsBackup !== null) {
-        fs.writeFileSync(path.join(existingSkillDir, 'accounts.json'), accountsBackup);
-      }
-      if (metaBackup !== null) {
-        fs.writeFileSync(path.join(existingSkillDir, '_meta.json'), metaBackup);
-      }
-    } catch (error) {
-      // Roll back: remove partial new dir and restore backup
-      console.error('[SkillManager] upgrade copy failed, rolling back:', error);
-      if (fs.existsSync(existingSkillDir)) {
-        fs.rmSync(existingSkillDir, { recursive: true, force: true });
-      }
-      fs.renameSync(upgradingDir, existingSkillDir);
-      throw error;
-    }
-
-    // Remove backup
-    fs.rmSync(upgradingDir, { recursive: true, force: true });
   }
 
   confirmPendingInstall(
@@ -2530,7 +2411,7 @@ export class SkillManager {
     // Upgrade path: overwrite existing skill directory
     if (pending.isUpgrade && pending.existingSkillDir) {
       for (const skillDir of pending.skillDirs) {
-        this.performSkillUpgrade(skillDir, pending.existingSkillDir);
+        performSkillUpgrade(skillDir, pending.existingSkillDir);
         installedIds.push(path.basename(pending.existingSkillDir));
       }
     } else {
@@ -2925,24 +2806,7 @@ export class SkillManager {
         return { success: true, config: {} };
       }
       const raw = fs.readFileSync(envPath, 'utf8');
-      const config: Record<string, string> = {};
-      for (const line of raw.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const eqIdx = trimmed.indexOf('=');
-        if (eqIdx < 0) continue;
-        const key = trimmed.slice(0, eqIdx).trim();
-        let value = trimmed.slice(eqIdx + 1).trim();
-        // Strip surrounding quotes added by setSkillConfig / manual edits.
-        // Double-quoted values may contain escape sequences (\", \\) that need reversal.
-        // Single-quoted values are taken literally (no escape processing), matching dotenv behavior.
-        if (value.startsWith('"') && value.endsWith('"')) {
-          value = value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-        } else if (value.startsWith("'") && value.endsWith("'")) {
-          value = value.slice(1, -1);
-        }
-        config[key] = value;
-      }
+      const config = parseSkillEnvironment(raw);
       return { success: true, config };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Failed to read skill config' };
@@ -2955,7 +2819,7 @@ export class SkillManager {
       const accountsPath = path.join(configDir, 'accounts.json');
       if (fs.existsSync(accountsPath)) {
         const parsed = JSON.parse(fs.readFileSync(accountsPath, 'utf8')) as Partial<EmailSkillAccountsConfig>;
-        const config = this.normalizeEmailAccountsConfig(parsed);
+        const config = normalizeEmailAccountsConfig(parsed);
         console.debug('[skills] Loaded email accounts config', {
           skillId,
           source: 'accounts.json',
@@ -2970,7 +2834,7 @@ export class SkillManager {
       if (!legacy.success) {
         return { success: false, error: legacy.error };
       }
-      const config = this.migrateLegacyEmailConfig(legacy.config ?? {});
+      const config = migrateLegacyEmailConfig(legacy.config ?? {});
       console.debug('[skills] Loaded email accounts config', {
         skillId,
         source: '.env',
@@ -3003,7 +2867,7 @@ export class SkillManager {
         ? this.getEmailConfigDir()
         : this.resolveSkillDir(skillId);
       fs.mkdirSync(configDir, { recursive: true });
-      const normalized = this.normalizeEmailAccountsConfig(config);
+      const normalized = normalizeEmailAccountsConfig(config);
       const accountsPath = path.join(configDir, 'accounts.json');
       const tmpPath = `${accountsPath}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2) + '\n', 'utf8');
@@ -3032,125 +2896,9 @@ export class SkillManager {
     account: EmailSkillAccountConfig
   ): Promise<{ success: boolean; result?: EmailConnectivityTestResult; error?: string }> {
     return this.testEmailConnectivity(skillId, {
-      ...this.buildLegacyEnvFromEmailAccount(account),
+      ...buildLegacyEnvFromEmailAccount(account),
       EMAIL_CONFIG_MODE: 'env',
     });
-  }
-
-  private normalizeEmailAccountsConfig(config: Partial<EmailSkillAccountsConfig>): EmailSkillAccountsConfig {
-    const usedIds = new Set<string>();
-    const accounts = Array.isArray(config.accounts)
-      ? config.accounts.map((account, index) => {
-          const normalized = this.normalizeEmailAccount(account, index);
-          const baseId = normalized.id;
-          let id = baseId;
-          let suffix = 2;
-          while (usedIds.has(id)) {
-            id = `${baseId}-${suffix}`;
-            suffix += 1;
-          }
-          usedIds.add(id);
-          return { ...normalized, id };
-        })
-      : [];
-    const enabledDefault = accounts.find(account => account.id === config.defaultAccountId && account.enabled);
-    const fallbackDefault = accounts.find(account => account.enabled) ?? accounts[0];
-    return {
-      version: 1,
-      defaultAccountId: enabledDefault?.id ?? fallbackDefault?.id ?? '',
-      accounts,
-    };
-  }
-
-  private normalizeEmailAccount(
-    account: Partial<EmailSkillAccountConfig>,
-    index: number
-  ): EmailSkillAccountConfig {
-    const email = (account.email ?? '').trim();
-    const id = this.slugifyEmailAccountId(account.id || email, `account-${index + 1}`);
-    return {
-      id,
-      name: (account.name ?? (email ? email.split('@')[0] : id)).trim() || id,
-      enabled: account.enabled !== false,
-      provider: account.provider ?? '',
-      email,
-      password: account.password ?? '',
-      imapHost: account.imapHost ?? '',
-      imapPort: this.normalizePort(account.imapPort, 993),
-      imapTls: account.imapTls ?? true,
-      imapRejectUnauthorized: account.imapRejectUnauthorized ?? true,
-      smtpHost: account.smtpHost ?? '',
-      smtpPort: this.normalizePort(account.smtpPort, 587),
-      smtpSecure: account.smtpSecure ?? false,
-      smtpRejectUnauthorized: account.smtpRejectUnauthorized ?? true,
-      smtpFrom: account.smtpFrom ?? email,
-      mailbox: account.mailbox ?? 'INBOX',
-      requireSendConfirmation: account.requireSendConfirmation ?? true,
-    };
-  }
-
-  private migrateLegacyEmailConfig(config: Record<string, string>): EmailSkillAccountsConfig {
-    const email = (config.IMAP_USER || config.SMTP_USER || config.SMTP_FROM || '').trim();
-    if (!email && !config.IMAP_HOST && !config.SMTP_HOST) {
-      return { version: 1, defaultAccountId: '', accounts: [] };
-    }
-
-    const account = this.normalizeEmailAccount({
-      id: 'default',
-      name: email ? email.split('@')[0] : 'Default',
-      enabled: Boolean(email && (config.IMAP_PASS || config.SMTP_PASS)),
-      provider: '',
-      email,
-      password: config.IMAP_PASS || config.SMTP_PASS || '',
-      imapHost: config.IMAP_HOST || '',
-      imapPort: this.normalizePort(config.IMAP_PORT, 993),
-      imapTls: config.IMAP_TLS !== 'false',
-      imapRejectUnauthorized: config.IMAP_REJECT_UNAUTHORIZED !== 'false',
-      smtpHost: config.SMTP_HOST || '',
-      smtpPort: this.normalizePort(config.SMTP_PORT, 587),
-      smtpSecure: config.SMTP_SECURE === 'true',
-      smtpRejectUnauthorized: config.SMTP_REJECT_UNAUTHORIZED !== 'false',
-      smtpFrom: config.SMTP_FROM || config.SMTP_USER || email,
-      mailbox: config.IMAP_MAILBOX || 'INBOX',
-      requireSendConfirmation: config.EMAIL_REQUIRE_SEND_CONFIRMATION !== 'false',
-    }, 0);
-
-    return { version: 1, defaultAccountId: account.enabled ? account.id : '', accounts: [account] };
-  }
-
-  private buildLegacyEnvFromEmailAccount(account: EmailSkillAccountConfig): Record<string, string> {
-    return {
-      IMAP_HOST: account.imapHost ?? '',
-      IMAP_PORT: String(account.imapPort ?? 993),
-      IMAP_USER: account.email,
-      IMAP_PASS: account.password ?? '',
-      IMAP_TLS: String(account.imapTls ?? true),
-      IMAP_REJECT_UNAUTHORIZED: String(account.imapRejectUnauthorized ?? true),
-      IMAP_MAILBOX: account.mailbox || 'INBOX',
-      SMTP_HOST: account.smtpHost ?? '',
-      SMTP_PORT: String(account.smtpPort ?? 587),
-      SMTP_SECURE: String(account.smtpSecure ?? false),
-      SMTP_USER: account.email,
-      SMTP_PASS: account.password ?? '',
-      SMTP_FROM: account.smtpFrom || account.email,
-      SMTP_REJECT_UNAUTHORIZED: String(account.smtpRejectUnauthorized ?? true),
-      EMAIL_REQUIRE_SEND_CONFIRMATION: String(account.requireSendConfirmation ?? true),
-    };
-  }
-
-  private normalizePort(value: unknown, fallback: number): number {
-    const parsed = typeof value === 'number' ? value : parseInt(String(value ?? ''), 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-  }
-
-  private slugifyEmailAccountId(value: string | undefined, fallback: string): string {
-    const normalized = (value ?? '')
-      .trim()
-      .toLowerCase()
-      .replace(/@.+$/, '')
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-    return normalized || fallback;
   }
 
   setSkillConfig(skillId: string, config: Record<string, string>): { success: boolean; error?: string } {

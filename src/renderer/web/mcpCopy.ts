@@ -1,0 +1,28 @@
+export const mcpCopy = {
+  zh: {
+    webMcpCatalogNotice: '目录仅提供配置模板。请核对服务地址、命令及参数，仅向可信服务提供凭据。加载工具或保存时会连接服务，启动本机程序前会再次确认。',
+    webMcpCatalogFailed: '读取 MCP 目录失败。可重新打开目录，或手动添加服务。',
+    webMcpReview: '查看并配置',
+    webMcpLocked: '请先在“连接模型”中解锁本机配置。',
+    webMcpNotice: '所有 Agent 共用此列表。在“连接模型”中设置密码后，凭据与授权将一并加密保存。可添加 stdio、SSE 和 Streamable HTTP 服务。远程连接请用 HTTPS，本机也支持 HTTP。密钥请放入环境变量或请求头。每次工具调用需要你确认。',
+    webMcpLocalNotice: 'stdio 程序使用本机账户权限，在当前工作目录下启动。所有 Agent 共用，命令和参数会保存在本机。使用加密保存后，解锁时会自动启动已启用的程序。未加密时，服务重启后需重新填入环境变量并手动启用。',
+    webMcpConfirm: '确认启动这个本机程序吗？它以你的账户权限运行，可以访问电脑上的文件。仅运行你信任的程序。下方分别列出命令及参数、环境变量名。',
+    webMcpCancelled: '本次未启动本机程序。',
+    webMcpInvalid: '请检查命令、参数、环境变量或服务地址与请求头。',
+    webMcpAuthPopup: '请允许此网页打开登录窗口后重试。',
+    webMcpCredentials: '请重新填写环境变量或鉴权请求头。修改服务地址、命令或参数后需要重新输入。',
+  },
+  en: {
+    webMcpCatalogNotice: 'Review the address, command and arguments before providing credentials. Loading tools or saving connects to the service. Local programs require separate confirmation.',
+    webMcpCatalogFailed: 'Could not load the MCP catalog. Reopen the catalog or add a server manually.',
+    webMcpReview: 'Review and configure',
+    webMcpLocked: 'Unlock your local settings under Connect model first.',
+    webMcpNotice: 'All agents share this list. Set a password in model settings to encrypt and save credentials and authorizations. Add stdio, SSE or Streamable HTTP servers. Use HTTPS for remote servers. Loopback also accepts HTTP. Put credentials in environment variables or headers. Each tool call requires confirmation.',
+    webMcpLocalNotice: 'stdio programs run as your account in the current working directory. All agents share them. Commands and arguments are saved locally. With encrypted storage, unlocking restarts enabled programs. Otherwise, re-enter environment variables and enable them after a restart.',
+    webMcpConfirm: 'Start this local program? It runs as your account and can access files on this computer. Only run trusted programs. The command and arguments are followed by environment variable names.',
+    webMcpCancelled: 'Local program launch cancelled.',
+    webMcpInvalid: 'Check the command, arguments, environment variables, server URL and request headers.',
+    webMcpAuthPopup: 'Allow pop-ups for this page and try signing in again.',
+    webMcpCredentials: 'Re-enter any environment variables or authorization headers after a change to the URL, command or arguments.',
+  },
+};

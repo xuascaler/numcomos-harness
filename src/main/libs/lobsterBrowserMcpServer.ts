@@ -26,6 +26,32 @@ export interface LobsterBrowserMcpStdioLaunch {
   env: Record<string, string>;
 }
 
+export const browserToolDefinitions: [string, Record<string, unknown>, string?][] = [
+  ['list_pages', {}],
+  ['new_page', { url: { type: 'string' }, timeout: { type: 'number' } }],
+  ['select_page', { pageId: { type: 'number' }, bringToFront: { type: 'boolean' } }],
+  ['close_page', { pageId: { type: 'number' } }],
+  ['navigate_page', { pageId: { type: 'number' }, type: { type: 'string', enum: Object.values(AgentBrowserNavigation) }, url: { type: 'string' }, timeout: { type: 'number' } }, 'Open a URL, go back, go forward, or reload. Defaults to the selected page.'],
+  ['take_snapshot', { pageId: { type: 'number' }, verbose: { type: 'boolean' } }, 'Read the current page accessibility tree. Use its element id as the uid for click or fill.'],
+  ['take_screenshot', { pageId: { type: 'number' }, filePath: { type: 'string' }, format: { type: 'string' }, uid: { type: 'string' }, fullPage: { type: 'boolean' } }, 'Capture the page as an image, or save it to the requested filePath.'],
+  ['click', { pageId: { type: 'number' }, uid: { type: 'string' }, dblClick: { type: 'boolean' } }],
+  ['fill', { pageId: { type: 'number' }, uid: { type: 'string' }, value: { type: 'string' } }],
+  ['fill_form', { pageId: { type: 'number' }, elements: { type: 'array', items: { type: 'object' } } }],
+  ['hover', { pageId: { type: 'number' }, uid: { type: 'string' } }],
+  ['drag', { pageId: { type: 'number' }, from_uid: { type: 'string' }, to_uid: { type: 'string' } }],
+  ['upload_file', { pageId: { type: 'number' }, uid: { type: 'string' }, filePath: { type: 'string' } }],
+  ['press_key', { pageId: { type: 'number' }, key: { type: 'string' } }],
+  ['resize_page', { pageId: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } }],
+  ['handle_dialog', { pageId: { type: 'number' }, action: { type: 'string' }, promptText: { type: 'string' } }],
+  ['evaluate_script', { pageId: { type: 'number' }, function: { type: 'string' }, args: { type: 'array' } }],
+  ['wait_for', { pageId: { type: 'number' }, text: { type: 'string' }, timeout: { type: 'number' } }],
+  [BrowserCredentialLoginTool.Name, {
+    pageId: { type: 'number' },
+    accountHint: { type: 'string' },
+    reason: { type: 'string' },
+  }, 'Sign in through an isolated LobsterAI login view with a credential saved for the current website. The password is never returned to the Agent. This may ask the user for approval; after approval, continue the task without asking the user to type or paste the password.'],
+];
+
 const MCP_SERVER_SOURCE = String.raw`import fs from 'node:fs/promises';
 import readline from 'node:readline';
 
@@ -95,31 +121,7 @@ writeDiagnostic(
   + ' bridgeSecretConfigured=' + Boolean(bridgeSecret)
   + ' credentialOnly=' + credentialOnly,
 );
-const toolDefinitions = [
-  ['list_pages', {}],
-  ['new_page', { url: { type: 'string' }, timeout: { type: 'number' } }],
-  ['select_page', { pageId: { type: 'number' }, bringToFront: { type: 'boolean' } }],
-  ['close_page', { pageId: { type: 'number' } }],
-  ['navigate_page', { pageId: { type: 'number' }, type: { type: 'string', enum: ${JSON.stringify(Object.values(AgentBrowserNavigation))} }, url: { type: 'string' }, timeout: { type: 'number' } }, 'Open a URL, go back, go forward, or reload. Defaults to the selected page.'],
-  ['take_snapshot', { pageId: { type: 'number' }, verbose: { type: 'boolean' } }, 'Read the current page accessibility tree. Use its element id as the uid for click or fill.'],
-  ['take_screenshot', { pageId: { type: 'number' }, filePath: { type: 'string' }, format: { type: 'string' }, uid: { type: 'string' }, fullPage: { type: 'boolean' } }, 'Capture the page as an image, or save it to the requested filePath.'],
-  ['click', { pageId: { type: 'number' }, uid: { type: 'string' }, dblClick: { type: 'boolean' } }],
-  ['fill', { pageId: { type: 'number' }, uid: { type: 'string' }, value: { type: 'string' } }],
-  ['fill_form', { pageId: { type: 'number' }, elements: { type: 'array', items: { type: 'object' } } }],
-  ['hover', { pageId: { type: 'number' }, uid: { type: 'string' } }],
-  ['drag', { pageId: { type: 'number' }, from_uid: { type: 'string' }, to_uid: { type: 'string' } }],
-  ['upload_file', { pageId: { type: 'number' }, uid: { type: 'string' }, filePath: { type: 'string' } }],
-  ['press_key', { pageId: { type: 'number' }, key: { type: 'string' } }],
-  ['resize_page', { pageId: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } }],
-  ['handle_dialog', { pageId: { type: 'number' }, action: { type: 'string' }, promptText: { type: 'string' } }],
-  ['evaluate_script', { pageId: { type: 'number' }, function: { type: 'string' }, args: { type: 'array' } }],
-  ['wait_for', { pageId: { type: 'number' }, text: { type: 'string' }, timeout: { type: 'number' } }],
-  ['${BrowserCredentialLoginTool.Name}', {
-    pageId: { type: 'number' },
-    accountHint: { type: 'string' },
-    reason: { type: 'string' },
-  }, 'Sign in through an isolated LobsterAI login view with a credential saved for the current website. The password is never returned to the Agent. This may ask the user for approval; after approval, continue the task without asking the user to type or paste the password.'],
-];
+const toolDefinitions = ${JSON.stringify(browserToolDefinitions)};
 const withoutCredentials = process.argv.includes('${BrowserCredentialMcpServer.WithoutCredentialsArgument}');
 const tools = toolDefinitions
   .filter(([name]) => !withoutCredentials || name !== '${BrowserCredentialLoginTool.Name}')

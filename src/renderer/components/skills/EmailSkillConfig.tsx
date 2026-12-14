@@ -13,6 +13,7 @@ import {
 } from '@heroicons/react/24/outline';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { EMAIL_TARGET_FIELDS, SAVED_EMAIL_PASSWORD } from '../../../shared/localWeb/skillConstants';
 import { i18nService } from '../../services/i18n';
 import { LogReporterAction, reportYdAnalyzer } from '../../services/logReporter';
 import {
@@ -55,6 +56,7 @@ import {
 } from './emailSkillConfigHelpers';
 
 const SKILL_ID = 'imap-smtp-email';
+const isWeb = () => !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
 const EMAIL_ANALYTICS_SOURCE = 'settings_email';
 
 const EditMode = {
@@ -219,6 +221,12 @@ const EmailSkillConfig: React.FC<EmailSkillConfigProps> = ({ onRegisterDirtyGuar
     persistQueueRef.current = persistTask.then(() => undefined, () => undefined);
     const success = await persistTask;
     if (isMountedRef.current) {
+      if (success && isWeb()) {
+        setConfig(current => current === normalized ? {
+          ...current,
+          accounts: current.accounts.map(account => ({ ...account, password: account.password ? SAVED_EMAIL_PASSWORD : '' })),
+        } : current);
+      }
       setPersistError(success ? null : i18nService.t('emailConfigError'));
     }
     if (success) {
@@ -291,7 +299,14 @@ const EmailSkillConfig: React.FC<EmailSkillConfigProps> = ({ onRegisterDirtyGuar
   }, []);
 
   const updateDraft = useCallback((patch: Partial<EmailSkillAccountConfig>) => {
-    setEditing(prev => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
+    setEditing(prev => {
+      if (!prev) return prev;
+      const draft = { ...prev.draft, ...patch };
+      if (isWeb() && draft.password === SAVED_EMAIL_PASSWORD && EMAIL_TARGET_FIELDS.some(key => draft[key] !== prev.draft[key])) {
+        draft.password = '';
+      }
+      return { ...prev, draft };
+    });
   }, []);
 
   const handleEmailChange = (rawEmail: string) => {
@@ -310,6 +325,9 @@ const EmailSkillConfig: React.FC<EmailSkillConfigProps> = ({ onRegisterDirtyGuar
         nextDraft.smtpHost = detected.smtpHost;
         nextDraft.smtpPort = detected.smtpPort;
         nextDraft.smtpSecure = detected.smtpSecure;
+      }
+      if (isWeb() && nextDraft.password === SAVED_EMAIL_PASSWORD && EMAIL_TARGET_FIELDS.some(key => nextDraft[key] !== prev.draft[key])) {
+        nextDraft.password = '';
       }
       return { ...prev, draft: nextDraft };
     });
@@ -828,10 +846,10 @@ const EmailSkillConfig: React.FC<EmailSkillConfigProps> = ({ onRegisterDirtyGuar
             <div className="relative">
               <input
                 type={showPassword ? 'text' : 'password'}
-                value={draft.password ?? ''}
+                value={isWeb() && draft.password === SAVED_EMAIL_PASSWORD ? '' : draft.password ?? ''}
                 onChange={event => updateDraft({ password: event.target.value })}
                 className={`${inputClassName} pr-16`}
-                placeholder={i18nService.t('emailPasswordPlaceholder')}
+                placeholder={i18nService.t(isWeb() && draft.password === SAVED_EMAIL_PASSWORD ? 'webEmailSaved' : 'emailPasswordPlaceholder')}
               />
               <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
                 {draft.password && (
@@ -855,6 +873,7 @@ const EmailSkillConfig: React.FC<EmailSkillConfigProps> = ({ onRegisterDirtyGuar
               </div>
             </div>
             <p className={`mt-1 ${SETTINGS_META_TEXT} text-secondary`}>{passwordHint}</p>
+            {isWeb() && <p className={`mt-1 ${SETTINGS_META_TEXT} text-secondary`}>{i18nService.t('webEmailPassword')}</p>}
           </div>
 
           <div>

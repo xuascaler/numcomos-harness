@@ -7,13 +7,15 @@ import {
   AgentBrowserPageUrl,
   type BrowserWebAccessConfig,
 } from '../../shared/browserWebAccess/constants';
-import { BrowserMcpTool, isBlockedAgentBrowserUrl } from './agentBrowserHost';
+import { BrowserMcpTool, isBlockedAgentBrowserUrl } from './agentBrowserPolicy';
 import type { BrowserToolRequest, BrowserToolResponse } from './mcpBridgeServer';
 
 interface ExternalBrowserHostDeps {
   profilePath: string;
   getConfig(): BrowserWebAccessConfig;
   useSystemProxy(): boolean;
+  /** The local web service supplies an isolated, transient headless context. */
+  createContext?: () => Promise<BrowserContext>;
 }
 
 interface BrowserConnection {
@@ -49,10 +51,15 @@ export class ExternalBrowserHost {
 
   private readonly interceptBlockedHost = async (route: Route): Promise<void> => {
     if (isBlockedAgentBrowserUrl(route.request().url(), this.deps.getConfig())) await route.abort('blockedbyclient');
+    else if (this.deps.createContext) await route.fallback();
     else await route.continue();
   };
 
   private async launch(config: BrowserWebAccessConfig, useSystemProxy: boolean): Promise<BrowserConnection> {
+    if (this.deps.createContext) {
+      const context = await this.deps.createContext();
+      return { context, close: () => context.close() };
+    }
     if (config.cdpUrl) {
       const browser = await chromium.connectOverCDP(config.cdpUrl, {
         timeout: START_TIMEOUT_MS,

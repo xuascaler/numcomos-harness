@@ -1,6 +1,10 @@
 import { app } from 'electron';
 
+import { PUBLIC_EXPERT_STORE_URL } from '../../shared/agent/presets';
 import { HtmlSharePublicRoute } from '../../shared/htmlShare/constants';
+import { PUBLIC_KIT_STORE_URL } from '../../shared/kit/constants';
+import { PUBLIC_MCP_MARKETPLACE_URL } from '../../shared/mcp/constants';
+import { PUBLIC_SKILL_STORE_URL } from '../../shared/skills/constants';
 import type { SqliteStore } from '../sqliteStore';
 import { resolveDevelopmentServerBaseUrl } from './developmentServerBaseUrl';
 
@@ -73,13 +77,13 @@ export const getFallbackDownloadUrl = (): string => (
 export const getSkillStoreUrl = (): string => (
   isTestModeEnabled()
     ? 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/test/skill-store'
-    : 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/skill-store'
+    : PUBLIC_SKILL_STORE_URL
 );
 
 export const getMcpMarketplaceUrl = (): string => (
   isTestModeEnabled()
     ? 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/test/mcp-marketplace'
-    : 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/mcp-marketplace'
+    : PUBLIC_MCP_MARKETPLACE_URL
 );
 
 // Portal 页面
@@ -93,13 +97,13 @@ export const getPortalTasksUrl = (): string => `${getPortalBase()}/profile/detai
 export const getKitStoreUrl = (): string => (
   isTestModeEnabled()
     ? 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/test/kit-store'
-    : 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/kit-store'
+    : PUBLIC_KIT_STORE_URL
 );
 
 export const getExpertStoreUrl = (): string => (
   isTestModeEnabled()
     ? 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/test/expert-store'
-    : 'https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/expert-store'
+    : PUBLIC_EXPERT_STORE_URL
 );
 
 export const getImageCreationExamplesUrl = (): string => (

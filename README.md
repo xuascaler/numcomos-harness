@@ -1,3 +1,10 @@
+# numcomos-harness
+
+本项目基于 [LobsterAI](https://github.com/netease-youdao/LobsterAI/commit/129c2f0e83e9bdc46fb06c1f61e492a113a9c9d8)，可在本机浏览器中使用 LobsterAI 和 DeepSeek Harness 原生界面。
+请先阅读[本地网页版安装与使用说明](docs/local-web.zh-CN.md)。下方是上游项目的介绍。
+
+---
+
 <div align="center">
 
 <img src="public/logo.png" alt="LobsterAI logo" width="88" />

@@ -1,5 +1,6 @@
 import { EyeIcon, EyeSlashIcon, XCircleIcon as XCircleIconSolid } from '@heroicons/react/20/solid';
 import { ArrowPathIcon, ArrowTopRightOnSquareIcon, CheckCircleIcon, CloudArrowDownIcon, ExclamationCircleIcon, KeyIcon, MagnifyingGlassIcon, PlusIcon, ShieldCheckIcon, SignalIcon, XCircleIcon, XMarkIcon } from '@heroicons/react/24/outline';
+import { WEB_MODEL_KEY } from '@shared/localWeb/models';
 import React from 'react';
 
 import {
@@ -87,6 +88,7 @@ type ProviderConnectionTestResult = {
 };
 
 export interface ModelSettingsSectionProps {
+  localControls?: React.ReactNode;
   providers: ProvidersConfig;
   activeProvider: ProviderType;
   visibleProviders: ProvidersConfig;
@@ -235,7 +237,7 @@ export const DeleteProviderConfirmDialog: React.FC<DeleteProviderConfirmDialogPr
 };
 
 const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
-  providers, activeProvider, visibleProviders,
+  providers, activeProvider, visibleProviders, localControls,
   showApiKey, setShowApiKey,
   isImportingProviders, isExportingProviders,
   minimaxIsOAuthMode, openaiIsOAuthMode, isBaseUrlLocked,
@@ -376,6 +378,7 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
                     </button>
                   </div>
                 </div>
+                {localControls}
                 <div className="relative">
                   <MagnifyingGlassIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
                   <input
@@ -542,7 +545,7 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
               </div>
 
               {/* MiniMax OAuth auth section */}
-              {activeProvider === 'minimax' && (
+              {!localControls && activeProvider === 'minimax' && (
                 <div className="space-y-3">
                   {/* Auth type radio cards */}
                   <div>
@@ -796,7 +799,7 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
               )}
 
               {/* OpenAI ChatGPT (Codex) OAuth auth section */}
-              {activeProvider === 'openai' && (
+              {!localControls && activeProvider === 'openai' && (
                 <div className="space-y-3">
                   {/* Auth type radio cards */}
                   <div>
@@ -953,7 +956,7 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
               )}
 
               {/* xAI (Grok) OAuth auth section */}
-              {activeProvider === 'xai' && (
+              {!localControls && activeProvider === 'xai' && (
                 <div className="space-y-3">
                   {/* Auth type radio cards */}
                   <div>
@@ -1162,8 +1165,11 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
                 </div>
               )}
 
+              {localControls && providers[activeProvider].apiKey === WEB_MODEL_KEY && (
+                <p className="text-xs text-secondary">{i18nService.t('webKeyMasked')}</p>
+              )}
               {/* Standard API key section for non-MiniMax providers */}
-              {providerRequiresApiKey(activeProvider) && activeProvider !== 'minimax' && !(activeProvider === 'openai' && openaiIsOAuthMode) && !(activeProvider === 'xai' && xaiIsOAuthMode) && (
+              {providerRequiresApiKey(activeProvider) && (localControls || activeProvider !== 'minimax') && !(activeProvider === 'openai' && openaiIsOAuthMode) && !(activeProvider === 'xai' && xaiIsOAuthMode) && (
                 <div>
                   {/* Standard API Key input for non-Qwen providers */}
                   {activeProvider !== 'qwen' && (
@@ -1187,6 +1193,8 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
                           type={showApiKey ? 'text' : 'password'}
                           id={`${activeProvider}-apiKey`}
                           value={providers[activeProvider].apiKey}
+                          autoComplete={localControls ? 'off' : undefined}
+                          onFocus={event => { if (localControls && event.currentTarget.value === WEB_MODEL_KEY) event.currentTarget.select(); }}
                           onChange={(e) => handleProviderConfigChange(activeProvider, 'apiKey', e.target.value)}
                           className="block w-full rounded-xl bg-claude-surfaceInset dark:bg-claude-darkSurfaceInset dark:border-claude-darkBorder border-claude-border border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 pr-16 text-xs"
                           placeholder={i18nService.t('apiKeyPlaceholder')}
@@ -1238,6 +1246,8 @@ const ModelSettingsSection: React.FC<ModelSettingsSectionProps> = ({
                           type={showApiKey ? 'text' : 'password'}
                           id="qwen-apiKey"
                           value={providers.qwen.apiKey}
+                          autoComplete={localControls ? 'off' : undefined}
+                          onFocus={event => { if (localControls && event.currentTarget.value === WEB_MODEL_KEY) event.currentTarget.select(); }}
                           onChange={(e) => handleProviderConfigChange('qwen', 'apiKey', e.target.value)}
                           className="block w-full rounded-xl bg-claude-surfaceInset dark:bg-claude-darkSurfaceInset dark:border-claude-darkBorder border-claude-border border focus:border-claude-accent focus:ring-1 focus:ring-claude-accent/30 dark:text-claude-darkText text-claude-text px-3 py-2 pr-16 text-xs"
                           placeholder={i18nService.t('apiKeyPlaceholder')}

@@ -389,9 +389,13 @@ class SkillService {
       || this.installedKitSkillDescriptions.size > 0;
   }
 
-  async fetchMarketplaceSkills(): Promise<{ skills: MarketplaceSkill[]; tags: MarketTag[] }> {
+  async fetchMarketplaceSkills(userRequested = false): Promise<{ skills: MarketplaceSkill[]; tags: MarketTag[] }> {
     if (this.marketplaceCache) {
       return this.marketplaceCache;
+    }
+    // In the web app, background pickers must not open the public catalog.
+    if (!userRequested && window.electron?.artifact && 'webWorkspace' in window.electron.artifact) {
+      return { skills: [], tags: [] };
     }
     if (this.marketplaceFetchPromise) {
       return this.marketplaceFetchPromise;

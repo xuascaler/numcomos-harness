@@ -3376,19 +3376,25 @@ export class DshRuntimeAdapter extends EventEmitter implements CoworkRuntime {
     }
   }
 
+  /** Release this adapter's subscriptions without shutting down a shared gateway. */
+  detachClientHandlers(): void {
+    for (const unwire of this.unwireClientHandlers) unwire();
+    this.unwireClientHandlers = [];
+    this.stopProjectionControlStream();
+    clearTimeout(this.capabilityRetry);
+    this.wiredClient = null;
+  }
+
   private ensureClientWaterfallHandlers(client: DshTypertClient): void {
     if (this.wiredClient === client) {
       this.startProjectionControlStream(client);
       return;
     }
-    for (const unwire of this.unwireClientHandlers) unwire();
-    this.unwireClientHandlers = [];
-    this.stopProjectionControlStream();
+    this.detachClientHandlers();
     this.wiredClient = client;
     this.turnEvidenceCapable = undefined;
     this.receiptCapable = undefined;
     this.emit(CoworkRuntimeLifecycleEvent.GatewayReady);
-    clearTimeout(this.capabilityRetry);
     this.capabilityProbe = undefined;
     if (typeof client.supportsWaterfallReceipts === 'function') void this.probeClientCapabilities(client);
 

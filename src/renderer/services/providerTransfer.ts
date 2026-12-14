@@ -1,3 +1,4 @@
+import { WEB_MODEL_KEY } from '../../shared/localWeb/models';
 import { ApiFormat, getDefaultOpenAIApiMode, OpenAIApiMode, ProviderAuthType, resolveProviderOpenAIApiMode } from '../../shared/providers';
 import {
   getEffectiveApiFormat,
@@ -152,7 +153,7 @@ const validateProviders = (value: unknown, includeSecrets: boolean, strict: bool
 
 export const buildProvidersExport = async (
   providers: ProvidersConfig,
-  options: { includeApiKeys?: boolean; password?: string } = {},
+  options: { includeApiKeys?: boolean; password?: string; encrypt?: typeof encryptProviderTransfer } = {},
 ): Promise<string> => {
   const includeSecrets = options.includeApiKeys === true;
   const entries = Object.entries(providers).filter(([key]) => knownProviders.has(key)).map(([key, provider]) => {
@@ -185,7 +186,7 @@ export const buildProvidersExport = async (
   });
   const transferProviders = validateProviders(parseTransferJson(JSON.stringify(Object.fromEntries(entries))), includeSecrets, true);
   const file = includeSecrets
-    ? await encryptProviderTransfer(JSON.stringify(transferProviders), options.password ?? '')
+    ? await (options.encrypt ?? encryptProviderTransfer)(JSON.stringify(transferProviders), options.password ?? '')
     : {
       type: EXPORT_FORMAT_TYPE,
       version: ProviderTransferVersion.Current,
@@ -235,6 +236,7 @@ export const importProviders = async (
   parsed: ParsedProvidersImport,
   existing: ProvidersConfig,
   password = '',
+  localWeb = false,
 ): Promise<ProvidersConfig> => {
   let imported: TransferProviders;
   if (parsed.mode === ProviderTransferMode.Encrypted) {
@@ -254,6 +256,11 @@ export const importProviders = async (
   const next = { ...existing };
   for (const [key, entry] of Object.entries(imported)) {
     if (!knownProviders.has(key)) continue;
+    // Only a live local profile can supply a masked key. An imported
+    // credential must never turn into a reference to an existing secret.
+    if (localWeb && entry.apiKey?.includes(WEB_MODEL_KEY[0])) {
+      throw new ProviderTransferError(ProviderTransferErrorCode.InvalidFile);
+    }
     const current: ProviderConfig | undefined = existing[key];
     const updated: ProviderConfig = {
       ...current,

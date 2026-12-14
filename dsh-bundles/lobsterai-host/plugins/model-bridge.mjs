@@ -40,6 +40,7 @@ import {
   resolveModelCompat,
   resolveModelThinkingLevelMap,
   sanitizeExposedModelInfo,
+  seedWebDefault,
 } from './model-bridge-helpers.mjs';
 import {
   deriveExternalTurnTraceId,
@@ -817,6 +818,11 @@ export function apply(ctx) {
       registration.replace(routes);
     }
 
+    if (body.initialWebModel) {
+      await seedWebDefault(ctx, routes, body.initialWebModel).catch(() => {
+        console.warn('[LobsterModelBridge] Could not initialize the DSH view model');
+      });
+    }
     return {
       registeredRoutes: routes,
       skippedConflicts,

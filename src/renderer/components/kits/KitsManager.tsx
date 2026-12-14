@@ -180,6 +180,8 @@ const KitsManager: React.FC<KitsManagerProps> = ({ onTryAsking, onUseKit }) => {
   const [actionError, setActionError] = useState('');
   const [installPrompt, setInstallPrompt] = useState<{ kitId: string; text: string } | null>(null);
   const [kitPendingUninstall, setKitPendingUninstall] = useState<MarketplaceKit | null>(null);
+  const [catalogOpened, setCatalogOpened] = useState(false);
+  const webCatalog = window.electron.kits as typeof window.electron.kits & { openCatalog?: () => Promise<void> };
 
   const loadData = useCallback(async (forceRefresh = false) => {
     const requestId = ++loadRequestId.current;
@@ -202,6 +204,20 @@ const KitsManager: React.FC<KitsManagerProps> = ({ onTryAsking, onUseKit }) => {
       if (requestId === loadRequestId.current) setIsLoading(false);
     }
   }, [dispatch]);
+
+  const openWebCatalog = async () => {
+    setIsLoading(true);
+    setActionError('');
+    try {
+      await webCatalog.openCatalog?.();
+      await loadData(true);
+      setCatalogOpened(true);
+    } catch {
+      setActionError(i18nService.t('webKitMarketFailed'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   useEffect(() => {
     void loadData();
@@ -799,7 +815,15 @@ const KitsManager: React.FC<KitsManagerProps> = ({ onTryAsking, onUseKit }) => {
       </div>
 
       {/* Kit grid */}
-      {isLoading && kits.length === 0 ? (
+      {webCatalog.openCatalog && !catalogOpened && activeTab === KitTab.Marketplace ? (
+        <div className="flex flex-col items-center gap-3 py-12 text-sm text-secondary">
+          <p>{i18nService.t('webKitMarketNotice')}</p>
+          <button type="button" className="rounded-lg border border-border px-3 py-1.5 text-foreground hover:bg-surface-raised"
+            disabled={isLoading} onClick={() => void openWebCatalog()}>
+            {i18nService.t(isLoading ? 'kitLoading' : 'webKitMarketOpen')}
+          </button>
+        </div>
+      ) : isLoading && kits.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-hidden="true">
           {Array.from({ length: 4 }).map((_, idx) => (
             <div key={idx} className="min-h-[116px] animate-pulse rounded-xl border border-border bg-surface p-4">

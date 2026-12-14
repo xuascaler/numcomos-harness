@@ -96,8 +96,12 @@ export class MessageSpeechService {
     const reject = (code: number) => {
       if (this.requestId === requestId) this.fail(code);
     };
-    void this.deps.getBridge().start({ requestId, sessionId: this.sessionId, messageId, text })
-      .then(result => { if (!result.success) reject(result.code ?? LanguageToolCode.Unavailable); })
+    const bridge = this.deps.getBridge();
+    void bridge.start({ requestId, sessionId: this.sessionId, messageId, text })
+      .then(result => {
+        if (!result.success) reject(result.code ?? LanguageToolCode.Unavailable);
+        else if (bridge.localPlayback && this.requestId === requestId) this.publish({ messageId, status: SpeechStatus.Playing });
+      })
       .catch(() => reject(LanguageToolCode.Unavailable));
   }
 

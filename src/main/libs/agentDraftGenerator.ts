@@ -23,8 +23,7 @@ import {
   type OneShotTargetResolution,
   readOneShotStreamEvent,
   resolveOneShotPreset,
-  resolveOneShotTarget,
-} from './oneShotModelClient';
+} from './oneShotTransport';
 import { splitSseEvents, type StreamChunk } from './sse';
 
 const MAX_OUTPUT_TOKENS = 4_096;
@@ -115,7 +114,7 @@ export async function generateAgentDraft(
 
   const resolution = deps.resolveModel
     ? deps.resolveModel()
-    : resolveOneShotTarget({
+    : (await import('./oneShotModelClient')).resolveOneShotTarget({
         getProxyToken: () => deps.getProxyToken?.() ?? null,
         getProxyBaseUrl: () => deps.getProxyBaseUrl?.() ?? null,
       });

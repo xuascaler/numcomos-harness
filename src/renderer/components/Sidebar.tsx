@@ -1,4 +1,4 @@
-import { ExclamationTriangleIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
+import { ArrowTopRightOnSquareIcon, ExclamationTriangleIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
 import { AgentId } from '@shared/agent';
 import { ENABLE_EXPERT_PLAZA_UI, ENABLE_MOBILE_REMOTE_AND_CLOUD_SYNC } from '@shared/featureFlags';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -69,6 +69,7 @@ import { RemoteControlPopover } from './remote/RemoteControlPopover';
 import SidebarRemoteControlButton from './remote/SidebarRemoteControlButton';
 import type { SettingsOpenOptions } from './Settings';
 import { SettingsTabId } from './settings/settingsTabs';
+import { isLocalWeb } from './settings/webModelNavigation';
 import SidebarCapabilitiesMenu from './SidebarCapabilitiesMenu';
 import SidebarExperienceSlot from './SidebarExperienceSlot';
 import {
@@ -78,6 +79,7 @@ import {
   SidebarNewFeatureBadge,
 } from './sidebarNewFeatureBadge';
 import SidebarPluginOverflowMenu from './SidebarPluginOverflowMenu';
+import { APP_SHOW_TOAST_EVENT } from './Toast';
 import Tooltip, { TooltipAlign, TooltipPosition } from './ui/Tooltip';
 import { useSidebarPurchaseGuide } from './useSidebarPurchaseGuide';
 import { useIsWindowFullscreen } from './window/useIsWindowFullscreen';
@@ -989,6 +991,21 @@ const Sidebar: React.FC<SidebarProps> = ({
             />
             <span className="min-w-0 truncate">{i18nService.t('librarySidebarTitle')}</span>
           </button>
+          {isLocalWeb() && (
+            <button
+              type="button"
+              title={i18nService.t('dshPluginsEmbeddedOpenFullView')}
+              className={sidebarNavItemClassName}
+              onClick={async () => {
+                setIsSearchOpen(false);
+                const { ok } = await dshHostService.openEcosystemView();
+                if (!ok) window.dispatchEvent(new CustomEvent(APP_SHOW_TOAST_EVENT, { detail: i18nService.t('webDshTabBlocked') }));
+              }}
+            >
+              <ArrowTopRightOnSquareIcon className={sidebarNavIconClassName} />
+              <span className="min-w-0 truncate">{i18nService.t('webDshView')}</span>
+            </button>
+          )}
           {visiblePluginPanels.map((panel) => {
             const panelKey = getDshPluginPanelKey(panel);
             const isPanelActive =
