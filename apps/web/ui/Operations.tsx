@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 
 import { type Fleet, Ops, Route } from '../contract';
+import { Providers } from './Providers';
 
 const en = {
+  providers: 'Model providers', assign: 'Assign provider', saveProvider: 'Save provider', deleteProvider: 'Delete provider',
+  discoverModels: 'List models', testProvider: 'Test provider',
   quota: 'Set CPU and memory limits', provider: 'Update endpoint and key', resetProvider: 'Restore deployment credentials',
   settings: 'Deployment settings', asleepOnly: 'Put the runtime to sleep first. Changes apply on wake.',
   secret: 'New API key', endpoint: 'Model endpoint', cpu: 'CPU (m)', ram: 'Memory (MiB)',
@@ -25,6 +28,8 @@ const en = {
   revoke: 'Revoke credentials', install: 'Install', remove: 'Uninstall', publish: 'Publish', retire: 'Withdraw',
 };
 const zh: typeof en = {
+  providers: '模型供应商', assign: '分配供应商', saveProvider: '保存供应商', deleteProvider: '删除供应商',
+  discoverModels: '获取模型', testProvider: '测试供应商',
   quota: '设置 CPU 和内存上限', provider: '更新地址和密钥', resetProvider: '恢复部署凭据',
   settings: '部署设置', asleepOnly: '请先休眠运行环境，变更在唤醒时生效。',
   secret: '新 API 密钥', endpoint: '模型服务地址', cpu: 'CPU（毫核）', ram: '内存（MiB）',
@@ -47,7 +52,7 @@ const zh: typeof en = {
   revoke: '撤销凭据', install: '安装', remove: '卸载', publish: '发布', retire: '下架',
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
-const Tab = { overview: 'overview', usage: 'usage', audit: 'audit' } as const;
+const Tab = { overview: 'overview', providers: 'providers', usage: 'usage', audit: 'audit' } as const;
 const date = (n: number | string | null) => Number(n) ? new Date(Number(n)).toLocaleString() : '—';
 const bytes = (n: number | null) => n === null ? '—' : (n / 1048576).toFixed(0) + ' MiB';
 const high = (used: number | null, max: number | null) => !!max && !!used && used / max > 0.9;
@@ -105,10 +110,11 @@ export function Operations({ request }: Props) {
   return <fieldset className="ops" disabled={busy}>
     <div className="bar">
       {Object.values(Tab).map(key => <button key={key} aria-current={tab === key} onClick={() => select(key)}>{t(key)}</button>)}
-      <input placeholder={t('find')} value={filter} onChange={e => search(e.target.value)} />
+      {tab !== Tab.providers && <input placeholder={t('find')} value={filter} onChange={e => search(e.target.value)} />}
       <button onClick={() => { notify(''); refresh(n => n + 1); }}>{t('refresh')}</button>
     </div>
     <output>{message}</output>
+    {data && tab === Tab.providers && <Providers data={data} request={request} refresh={() => refresh(n => n + 1)} />}
     {data && tab === Tab.overview && <>
       <div className="cards">{Object.entries(cards).map(([key, value]) =>
         <div key={key}><small>{t(key as keyof typeof cards)}</small><div>{value}</div></div>)}</div>

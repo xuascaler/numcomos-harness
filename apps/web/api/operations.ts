@@ -2,13 +2,19 @@ import type { IncomingMessage } from 'node:http';
 
 import type postgres from 'postgres';
 
-import { Ops } from '../contract';
+import { Catalog, Ops } from '../contract';
 import { audit, type Directory, input, Invalid } from './center';
 import { changeFor } from './kubernetes';
+import { findProvider, manageProvider, unlock } from './providers';
 import type { Tenant } from './tenants';
 
 export async function provision(tx: postgres.TransactionSql) {
-  await tx`ALTER TABLE lobster_runtimes ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
+  await tx`CREATE TABLE IF NOT EXISTS lobster_providers(
+    id text PRIMARY KEY, name text NOT NULL, endpoint text NOT NULL, models jsonb NOT NULL,
+    ciphertext text NOT NULL, revision integer NOT NULL DEFAULT 1)`;
+  await tx`ALTER TABLE lobster_runtimes ADD COLUMN IF NOT EXISTS provider_id text REFERENCES lobster_providers(id),
+    ADD COLUMN IF NOT EXISTS provider_revision integer,
+    ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS alert_state text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS alerted bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS alert_retry bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS endpoint text, ADD COLUMN IF NOT EXISTS cpu_limit integer,
@@ -31,25 +37,41 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
   if (req.method === 'GET') {
     const ids = options.users.map(u => u.id);
     const runtimes = await sql`SELECT owner,enabled,label,coalesce(enabled AND seen>now()-interval '2 minutes',false) AS online,
-      sleeping,paused,checked,next_due,selected,endpoint,cpu_limit,memory_limit,metrics FROM lobster_accounts JOIN lobster_runtimes USING(owner)
+      sleeping,paused,checked,next_due,selected,provider_id,provider_revision,endpoint,cpu_limit,memory_limit,metrics FROM lobster_accounts JOIN lobster_runtimes USING(owner)
       WHERE owner IN ${sql(ids)} ORDER BY owner`;
     const events = await sql`SELECT actor,action,target,at FROM lobster_audit ORDER BY id DESC LIMIT 100`;
-    return reply(200, { runtimes, scalable, audit: events, configurable: !!options.settings,
+    const providers = await sql`SELECT id,name,endpoint,models,revision FROM lobster_providers ORDER BY name,id`;
+    return reply(200, { providers, vault: !!options.settings?.vault, runtimes, scalable, audit: events, configurable: !!options.settings,
       endpoints: options.settings?.endpoints ?? [], webhook: !!options.webhook });
   }
   if (req.method !== 'POST') return reply(405);
   try {
     const data = await input(req);
     const { owner, action, model } = data;
+    if (Object.values(Catalog).some(op => op === action)) {
+      const settings = options.settings;
+      if (!settings || !scalable) return reply(403);
+      const result = await sql.begin(async tx => {
+        if (!await authorize(tx)) return { status: 403 };
+        return manageProvider(tx, settings, actor, data);
+      });
+      return reply(result.status, 'models' in result ? { models: result.models } : {});
+    }
     const user = options.users.find(item => item.id === owner);
     if (!user || typeof action !== 'string') return reply(400);
     const status = await sql.begin(async tx => {
       const [row] = await tx<Row[]>`SELECT * FROM lobster_runtimes WHERE owner=${user.id} FOR UPDATE`;
       if (!await authorize(tx)) return 403;
       if (!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${user.id} AND enabled`).length) return 409;
-      if (action === Ops.quota || action === Ops.provider || action === Ops.resetProvider) {
+      if (action === Ops.assign || action === Ops.quota || action === Ops.provider || action === Ops.resetProvider) {
         if (!options.settings || !scalable) return 403;
-        const change = changeFor(action, data, options.settings.endpoints);
+        const { vault, endpoints } = options.settings;
+        const profile = action === Ops.assign ? await findProvider(tx, data) : undefined;
+        if (action === Ops.assign && !profile) return 409;
+        if (profile && (!vault || !endpoints.includes(profile.endpoint))) return 403;
+        const change = profile ? {
+          action: Ops.provider, endpoint: profile.endpoint, models: profile.models, key: unlock(vault!, profile),
+        } as const : changeFor(action, data, endpoints);
         if (!change) return 400;
         if (!row.sleeping || (await tx`SELECT 1 FROM lobster_requests WHERE owner=${user.id} AND expires>now() LIMIT 1`).length) {
           return 409;
@@ -58,7 +80,9 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
         if (change.action === Ops.quota) {
           await tx`UPDATE lobster_runtimes SET cpu_limit=${change.cpu},memory_limit=${change.memory} WHERE owner=${user.id}`;
         } else {
-          await tx`UPDATE lobster_runtimes SET endpoint=${change.action === Ops.provider ? change.endpoint : null}
+          await tx`UPDATE lobster_runtimes SET provider_id=${profile?.id ?? null},
+            provider_revision=${profile?.revision ?? null},selected=null,metrics=null,checked=0,
+            endpoint=${change.action === Ops.provider ? change.endpoint : null}
             WHERE owner=${user.id}`;
         }
       } else if (action === Ops.pause || action === Ops.resume) {
@@ -73,7 +97,7 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
         await tx`UPDATE lobster_runtimes SET sleeping=${action === Ops.sleep},last_active=${Date.now()},
           next_due=${row.next_due},generation=${row.generation},checked=0 WHERE owner=${user.id}`;
       } else return 400;
-      await audit(tx, actor, action, user.id + (action === Ops.model ? '/' + model : ''));
+      await audit(tx, actor, action, user.id + (action === Ops.model ? '/' + model : action === Ops.assign ? '/' + data.id : ''));
       return 200;
     });
     return reply(status);

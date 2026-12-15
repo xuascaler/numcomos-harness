@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 
-import { Ops, Route } from '../contract';
+import { Catalog, type Fleet, Ops, Route } from '../contract';
 import { platform } from './platform';
 import { authenticate, hash, owners } from './tenants';
 
@@ -46,7 +46,7 @@ test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes
   });
   const patch = vi.fn(async () => {});
   const endpoint = 'https://model.example/v1/chat/completions';
-  const manager = await platform({ settings: { endpoints: [endpoint], patch }, users: [tenant], admins: [tenant.id], database: connection!, idleMs: 60000, scale, address });
+  const manager = await platform({ settings: { endpoints: [endpoint, 'https://other.example/v1/chat/completions'], patch, vault: Buffer.alloc(32, 1) }, users: [tenant], admins: [tenant.id], database: connection!, idleMs: 60000, scale, address });
   try {
     await Promise.all([manager.tick(tenant), manager.tick(tenant)]);
     expect(calls).toBe(1);
@@ -97,6 +97,26 @@ test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes
     expect(dashboard).not.toContain('not-recorded');
     expect(dashboard).toContain(endpoint);
     expect((await action(Ops.resetProvider)).status).toBe(200);
+    const profile = { name: tenant.id, endpoint, key: 'not-recorded', models: ['main', 'alternate'] };
+    expect((await action(Catalog.save, profile)).status).toBe(200);
+    const fleet = async (): Promise<Fleet> => (await fetch(base + Route.ops, { headers })).json();
+    const saved = (await fleet()).providers.find(p => p.name === tenant.id)!;
+    expect(saved.models).toEqual(profile.models);
+    expect(JSON.stringify(await fleet())).not.toContain(profile.key);
+    const [stored] = await sql`SELECT * FROM lobster_providers WHERE id=${saved.id}`;
+    expect(JSON.stringify(stored)).not.toContain(profile.key);
+    expect((await action(Catalog.save, { ...saved, key: '', endpoint: 'https://other.example/v1/chat/completions' })).status).toBe(400);
+    expect((await action(Ops.assign, saved)).status).toBe(200);
+    expect(patch).toHaveBeenLastCalledWith(tenant.id, { action: Ops.provider, endpoint, key: profile.key, models: profile.models });
+    expect((await action(Catalog.remove, saved)).status).toBe(409);
+    expect((await action(Catalog.save, { ...saved, key: '', models: ['updated'] })).status).toBe(200);
+    expect((await action(Ops.assign, saved)).status).toBe(409);
+    const updated = (await fleet()).providers.find(p => p.id === saved.id)!;
+    expect(updated.revision).toBe(2);
+    expect((await fleet()).runtimes.find(r => r.owner === tenant.id)?.provider_revision).toBe(1);
+    expect((await action(Ops.assign, updated)).status).toBe(200);
+    expect((await action(Ops.resetProvider)).status).toBe(200);
+    expect((await action(Catalog.remove, updated)).status).toBe(200);
     const count = calls;
     expect((await fetch(base + Route.ops, { headers })).status).toBe(200);
     expect(calls).toBe(count);
@@ -108,6 +128,7 @@ test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes
     await manager.close();
     await sql`DELETE FROM lobster_audit WHERE actor=${tenant.id}`;
     await sql`DELETE FROM lobster_runtimes WHERE owner=${tenant.id}`;
+    await sql`DELETE FROM lobster_providers WHERE name=${tenant.id}`;
     await sql.end();
   }
 }, 20000);

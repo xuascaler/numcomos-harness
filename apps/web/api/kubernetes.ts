@@ -7,9 +7,9 @@ import { service } from './tenants';
 const credentials = '/var/run/secrets/kubernetes.io/serviceaccount/';
 export type Scale = (id: string, replicas: 0 | 1) => Promise<void>;
 export type Change = { action: typeof Ops.quota; cpu: number; memory: number } |
-  { action: typeof Ops.provider; endpoint: string; key: string } |
+  { action: typeof Ops.provider; endpoint: string; key: string; models?: string[] } |
   { action: typeof Ops.resetProvider };
-export type Settings = { endpoints: string[]; patch: (id: string, change: Change) => Promise<void> };
+export type Settings = { vault?: Buffer; endpoints: string[]; patch: (id: string, change: Change) => Promise<void> };
 
 export function modelEndpoints(value: string) {
   const endpoints = value.split(',').map(v => v.trim()).filter(Boolean);
@@ -70,6 +70,8 @@ export function settingsPatch(id: string, change: Change) {
   const provider = change.action === Ops.provider ? change : null;
   return { path: '/api/v1/namespaces/{namespace}/secrets/' + service(id) + '-model', contentType: merge,
     data: { data: {
+      MODEL: provider?.models ? Buffer.from(provider.models[0]).toString('base64') : null,
+      MODEL_ALLOWLIST: provider?.models ? Buffer.from(provider.models.slice(1).join(',')).toString('base64') : null,
       MODEL_ENDPOINT: provider ? Buffer.from(provider.endpoint).toString('base64') : null,
       MODEL_API_KEY: provider ? Buffer.from(provider.key).toString('base64') : null,
     } } };

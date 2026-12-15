@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { Failure, isActive, Progress, type Run, type RunEvent, State } from '../contract';
+import { Failure, isActive, Progress, type Run, type RunEvent, type Specialist, State } from '../contract';
 import { type Agent, TurnCancelled, TurnFailed } from './agent';
+import { approvalQueue, consult, transcript } from './collaboration';
+import { Tool } from './workspace';
 
 export class Conflict extends Error {}
 
@@ -18,12 +20,13 @@ export function atomic<T>(db: DatabaseSync, operation: () => T) {
   }
 }
 
-type Runtime = Pick<Agent, 'create' | 'run' | 'ready' | 'cancel' | 'snapshot'> & Partial<Pick<Agent, 'instructions'>>;
+type Runtime = Pick<Agent, 'create' | 'run' | 'ready' | 'cancel' | 'snapshot'> & Partial<Pick<Agent, 'instructions' | 'remove'>>;
 type Entry = Run & { dispatched: number; answer: string | null };
-type Input = { prompt: string; taskId?: string; session?: string; key?: string; scheduledAt?: number };
+type Input = { team?: Specialist[]; prompt: string; taskId?: string; session?: string; key?: string; scheduledAt?: number };
 
 export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: string) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS session_branches(session TEXT PRIMARY KEY, parent TEXT NOT NULL, turn INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS model_usage (
       runId TEXT NOT NULL, at INTEGER NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL
     );
@@ -58,6 +61,11 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
   const get = (id: string) => db.prepare('SELECT * FROM task_runs WHERE id=?').get(id) as Entry | undefined;
   const event = (id: string, kind: string, text = '') =>
     db.prepare('INSERT INTO run_events(runId,at,kind,text) VALUES(?,?,?,?)').run(id, Date.now(), kind, text);
+  const approvals = approvalQueue((id, tool, decision) =>
+    event(id, Progress.approval, JSON.stringify({ tool, decision })));
+  const consulting = new Set<string>();
+  const auto = new Set((process.env.SCHEDULED_AUTO_APPROVE ?? '').split(',').map(s => s.trim()).filter(Boolean));
+  const policy = (scheduledAt?: number | null) => scheduledAt != null && auto.size ? [...auto].sort() : undefined;
   const blocked = (session: string) => !!db.prepare(
     'SELECT 1 FROM task_runs WHERE session=? AND status IN (?,?,?)'
   ).get(session, State.running, State.cancelling, State.review);
@@ -69,16 +77,18 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     if (dedup) {
       const old = db.prepare('SELECT * FROM task_runs WHERE dedup=?').get(dedup) as Entry | undefined;
       if (old) {
-        if (old.deleted || old.prompt !== prompt || (input.session && input.session !== old.session)) throw new Conflict();
+        if (old.deleted || old.prompt !== prompt || (input.session && input.session !== old.session) ||
+          JSON.stringify(JSON.parse(old.snapshot).team ?? []) !== JSON.stringify(input.team ?? [])) throw new Conflict();
         return old;
       }
     }
     const session = input.session ?? randomUUID();
-    if (blocked(session) || jobs.size >= 8) throw new Conflict();
+    if ((agent && !agent.ready()) || blocked(session) || jobs.size >= 8) throw new Conflict();
     const task = taskId ? db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) : undefined;
     if (taskId && (!task || isActive(task.status as Run['status']) || task.status === State.review)) throw new Conflict();
     const id = randomUUID();
-    const snapshot = JSON.stringify({ model, ...agent?.snapshot, schedule: task?.schedule, zone: task?.zone });
+    const snapshot = JSON.stringify({ model, ...agent?.snapshot, team: input.team?.length ? input.team : undefined,
+      auto: policy(scheduledAt), schedule: task?.schedule, zone: task?.zone });
     db.prepare(`INSERT INTO task_runs(id,taskId,session,requestId,prompt,snapshot,scheduledAt,started,status,dedup)
       VALUES(?,?,?,?,?,?,?,?,?,?)`).run(id, taskId ?? null, session, randomUUID(), prompt, snapshot,
       scheduledAt ?? null, Date.now(), State.running, dedup ?? null);
@@ -126,7 +136,26 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
           .run(id, State.running).changes) throw new Conflict();
         event(id, Progress.dispatch);
       });
-      const stream = agent.run(native, prompt, signal, requestId, dispatch, () => event(id, Progress.accepted),
+      const snapshot = JSON.parse(run.snapshot);
+      const meter = (input: number, output: number) => {
+        db.prepare('INSERT INTO model_usage VALUES(?,?,?,?,?)').run(id, Date.now(), snapshot.model, input, output);
+      };
+      const team: Specialist[] = snapshot.team ?? [];
+      const branch = !existing && db.prepare('SELECT 1 FROM turns WHERE session=? LIMIT 1').get(session);
+      const prior = branch || team.length ? transcript(db, session) : '';
+      let notes = '';
+      if (team.length) {
+        dispatch();
+        consulting.add(id);
+        try {
+          notes = await consult(agent, team, prior + prompt, signal, snapshot.model, meter, (role, status, text) =>
+            event(id, Progress.specialist, JSON.stringify({ role, status, text })));
+        } finally { if (!controller.signal.aborted) consulting.delete(id); }
+      }
+      const question = branch || notes ? (branch ? prior : '') + notes + '\nCurrent user request:\n' + prompt : prompt;
+      const stream = agent.run(native, question, signal, requestId, team.length ? () => {
+        if (get(id)?.status !== State.running) throw new TurnCancelled();
+      } : dispatch, () => event(id, Progress.accepted),
         (tool, file) => {
           if (!file) return event(id, Progress.tool, tool);
           atomic(db, () => {
@@ -137,9 +166,10 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
               .run(fileId, id, file.name, file.content, digest, size);
             event(id, Progress.artifact, JSON.stringify({ fileId, name: file.name, size, digest }));
           });
-        }, instructions, JSON.parse(run.snapshot).model, (input, output) => {
-          db.prepare('INSERT INTO model_usage VALUES(?,?,?,?,?)')
-            .run(id, Date.now(), JSON.parse(run.snapshot).model, input, output);
+        }, instructions, snapshot.model, meter, async (tool, args) => {
+          if (signal.aborted || get(id)?.status !== State.running) return false;
+          if (tool === Tool.read || tool === Tool.list || (run.taskId && run.scheduledAt !== null && auto.has(tool))) return true;
+          return approvals.ask(run, signal, tool, args);
         });
       for await (const text of stream) {
         signal.throwIfAborted();
@@ -160,7 +190,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
         db.prepare('UPDATE task_runs SET failure=? WHERE id=?').run(Failure.storage, id);
         return;
       }
-      const cancelled = error instanceof TurnCancelled || (!current.dispatched && controller.signal.aborted);
+      const cancelled = error instanceof TurnCancelled || ((!current.dispatched || consulting.has(id)) && controller.signal.aborted);
       const certain = !current.dispatched || error instanceof TurnFailed;
       const reason = current.status === State.cancelling ? Failure.cancellation :
         signal.aborted ? Failure.timeout : certain ? Failure.execution : Failure.uncertain;
@@ -176,7 +206,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     const controller = new AbortController();
     controllers.set(run.id, controller);
     const job = execute(run, controller).catch(() => console.error('[Web] Run persistence failed', run.id))
-      .finally(() => { jobs.delete(run.id); controllers.delete(run.id); });
+      .finally(() => { approvals.cancel(run.id); consulting.delete(run.id); jobs.delete(run.id); controllers.delete(run.id); });
     jobs.set(run.id, job);
   }
 
@@ -199,8 +229,8 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
         if (row.answer) continue;
         if (row.dispatched) finish(row, State.review, Failure.restart);
         else if (row.status === State.cancelling) finish(row, State.cancelled);
-        else if (row.snapshot !== JSON.stringify({ model, ...agent?.snapshot,
-          schedule: JSON.parse(row.snapshot).schedule, zone: JSON.parse(row.snapshot).zone })) {
+        else if (row.snapshot !== JSON.stringify({ model, ...agent?.snapshot, team: JSON.parse(row.snapshot).team,
+          auto: policy(row.scheduledAt), schedule: JSON.parse(row.snapshot).schedule, zone: JSON.parse(row.snapshot).zone })) {
           finish(row, State.review, Failure.restart);
         }
       }
@@ -222,7 +252,12 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
       db.prepare('UPDATE task_runs SET status=? WHERE id=?').run(State.cancelling, run.id);
       event(run.id, State.cancelling);
     });
+    approvals.cancel(run.id);
     const controller = controllers.get(run.id);
+    if (controller && consulting.has(run.id)) {
+      controller.abort();
+      return;
+    }
     if (!controller) {
       atomic(db, () => finish(run, run.dispatched ? State.review : State.cancelled));
     } else if (!run.dispatched || !run.native) controller.abort();
@@ -251,6 +286,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
 
   function erase(session: string) {
     atomic(db, () => {
+      db.prepare('DELETE FROM session_branches WHERE session=?').run(session);
       db.prepare('DELETE FROM native_sessions WHERE session=?').run(session);
       db.prepare('DELETE FROM turns WHERE session=?').run(session);
       db.prepare('UPDATE tasks SET result=NULL WHERE result=?').run(session);
@@ -260,7 +296,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     });
   }
 
-  return { selectModel: (id: string) => { model = id; }, claim, launch, recover, resume, blocked, cancel, acknowledge, page, events, get, erase,
+  return { approvals, selectModel: (id: string) => { model = id; }, claim, launch, recover, resume, blocked, cancel, acknowledge, page, events, get, erase,
     wait: (id: string) => jobs.get(id), drain: () => Promise.all([...jobs.values()]) };
 }
 export type Runs = ReturnType<typeof createRuns>;

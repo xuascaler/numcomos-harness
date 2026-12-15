@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { linkSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,33 @@ import { State } from '../contract';
 import { atomic, Conflict, createRuns } from './runs';
 import { createTasks } from './tasks';
 import { Workspace } from './workspace';
+
+test('nested workspace blocks traversal, directory links and multiply linked files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nested-'));
+  try {
+    const files = new Workspace(join(root, 'work'));
+    files.mkdir('资料');
+    files.write('资料/demo.txt', 'hello');
+    for (const file of ['资料/Doc.DOCX', 'sheet.xlsx', 'slides.pptx']) {
+      expect(() => files.create(file, 'text')).toThrow(RangeError);
+      files.upload(file, Buffer.from([1, 2]));
+      expect(() => files.write(file, 'text')).toThrow(RangeError);
+      expect(files.download(file)).toEqual(Buffer.from([1, 2]));
+      files.remove(file);
+    }
+    expect(files.list('资料')).toEqual(['资料/demo.txt']);
+    expect(files.read('资料/demo.txt')).toBe('hello');
+    expect(() => files.remove('资料')).toThrow();
+    expect(() => files.write('资料/../escaped', 'x')).toThrow();
+    linkSync(join(files.root, '资料/demo.txt'), join(root, 'outside'));
+    symlinkSync(root, join(files.root, 'linked'), 'junction');
+    expect(files.list()).toEqual(['资料/']);
+    expect(files.list('资料')).toEqual([]);
+    expect(() => files.read('资料/demo.txt')).toThrow();
+    expect(() => files.write('linked/escaped', 'x')).toThrow();
+    expect(() => files.remove('linked/outside')).toThrow();
+  } finally { rmSync(root, { recursive: true }); }
+});
 
 test('workspace permits UTF-8 text and rejects traversal and oversized replacements', () => {
   const root = mkdtempSync(join(tmpdir(), 'lobster-files-'));

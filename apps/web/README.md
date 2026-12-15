@@ -32,18 +32,71 @@ docker compose --env-file apps/web/.env -f apps/web/compose.yaml logs -f lobster
 
 访问 http://127.0.0.1:8080 ，输入 WEB_TOKEN。看到 DSH 服务器按钮后即可操作工作区和定时任务。使用命名卷保存 /data，备份时同时保留 web.sqlite、dsh-profile 和 workspace。
 
+### 浏览器工作台
+
+登录后左侧管理会话，中间对话，右上角打开工作台，切换工作区、定时任务和执行记录。窄屏以抽屉展示，Esc 收起。外观按钮在跟随系统、浅色和深色之间切换。浏览器本地仅记录外观与桌面工作台开关偏好。
+
+- 支持拖入文件、筛选当前目录、打开最多 10 个文件标签。Markdown 和 HTML 可切换源码与静态预览。静态预览只保留排版和表格，不执行脚本或加载外部资源。PNG、JPEG、GIF、WebP、BMP 可直接查看。
+- 文本编辑按 Ctrl+S 或 Cmd+S 保存。保存会校验文本内容摘要，发生冲突时先下载草稿，再关闭标签重新打开服务器版本。草稿只保留在当前页面内存中，刷新前请保存。
+- 点击「在对话中引用」会将已保存文本文件的相对路径插入输入框。发送后由 DSH 根据任务读取，不会自动发送整个文件。
+- 旧版文件写入接口和 DSH 仍可直接覆盖普通文本文件。请同步更新 Web、管理服务和用户运行时，避免新旧接口混用。
+
+### 会话检索与导出
+
+在侧栏输入关键词并按回车，可搜索本人已保存的提问和回答，清空后再次回车恢复完整列表。打开对话后可导出 Markdown，不包含工具日志或文件内容。与参考项目的取舍见[功能对比](../../specs/features/web-runtime/2026-12-15-numcomos-comparison.md)。
+
+### 多 Agent 协作与分叉
+
+- 在输入框上方展开「多 Agent 协作」，可同时选择分析、规划和复核。未勾选时只运行主 Agent。选择会保留到切换或新建对话。每个角色使用独立临时 DSH 会话和当前模型，并行读取同一工作区，只能列目录和读取文本。主 Agent 检查各自意见并汇总，可使用已启用的 Skills 和经审批的工具。独立会话会增加模型用量。
+- 发送时可查看角色进度，结束后展开查看意见，历史意见可在「执行记录」中查看。单个角色失败时主 Agent 可继续，取消协作会停止后续汇总。临时会话结束后尝试清理，每个角色最多保留 12000 字符的输出。整轮仍受 180 秒限制。
+- 在已完成的回答下点击「从此处分叉」。分支复制截至该回答的完整可见问答，独立保存，删除原会话不会删除分支。分支不继承工具记录、审批或隐藏状态，也不复制工作区文件。分支首轮和协作角色接收最近 20 轮的文本上下文，序列化后最多保留末尾 32000 个字符。后续主对话使用自己的 DSH 会话。
+
+### 工具审批
+
+DSH 主 Agent 可直接列目录和读取工作区文本。每次 workspace_write 和已授权的 MCP 调用默认需要一次人工确认。对话时工作台自动显示工具名、参数和截止时间。核对来源和参数后选择「仅允许一次」或「拒绝」。60 秒未处理、取消或执行结束时请求失效。刷新页面后可点「工具审批」查看本账号的待处理请求。打开此面板会持续轮询并可能使用户环境保持唤醒。执行记录保留工具名与审批结果，审批事件不保存请求参数。成功写入的文件仍按运行快照规则存档。
+
+定时任务同样需要审批。无人值守时，可在对应运行时环境设置 SCHEDULED_AUTO_APPROVE，以英文逗号列出允许自动执行的完整工具名，例如 workspace_write。仅对按计划触发的任务生效，手动执行仍需审批。MCP 工具仍需通过 MCP_ALLOWED_TOOLS 和安装状态检查。无论是否审批，Shell 和未授权工具都不可用。使用同一令牌的人可审批同一账号的请求。
+
+### Office 在线编辑
+
+在文件面板点击 Word、Excel 或 PPT 新建文件，也可上传后点击文件名。按 Ctrl+S 或 ⌘S 保存到服务端工作区。「下载当前版本」包含未保存的修改。多人打开同一文档时，旧版本保存会被拒绝，请先下载草稿，再重新打开服务器上的版本核对。
+
+- DOCX 可分段修改正文文字和添加段落。不同格式的文字分别编辑。
+- XLSX 可切换工作表，按行列翻页，修改数值和文本。日期等显示原始值，已有公式只读，以等号开头的新内容按文本保存。
+- PPTX 可切换幻灯片，编辑文本并复制当前页。复制页不带原页备注和批注。
+
+编辑器在浏览器中修改文档包，图片等未编辑的部件随文件保留。界面不还原完整排版，不提供多人实时共同编辑或 DSH 直接改写 Office 文件。重要文档请保留原件，在 Office 中复核版式和计算结果。旧版二进制、加密、受保护、宏和签名文档不支持在线编辑。单文件及单个解压部件上限均为 8 MiB，解压总计最多 32 MiB、1500 个部件。
+
 ### 文件与工具权限
 
-工作区位于 /data/workspace。网页支持列出、新建、读取、覆盖和删除单层 UTF-8 文本文件，每个文件上限 512000 字节。Agent 只能调用 workspace_list、workspace_read、workspace_write 和管理员显式允许的 MCP 工具。写入可覆盖已有文件。需要确认的操作默认拒绝，不开启交互式审批或 Shell。不要把敏感数据放进工作区，模型可接收文件内容。
+工作区位于 /data/workspace。网页支持多级目录、创建与删除空目录、批量导入和下载。每个文件传输上限 8 MiB，重名导入自动编号。文本编辑上限 512000 字节，只接受 UTF-8。二进制文件可下载，不能用文本编辑器打开。目录深度最多 15 层，隐藏文件、符号链接和多硬链接文件不可用。请同步更新前端 Nginx 与后端，Ingress 请求体限制至少设为 8 MiB。Agent 只能调用 workspace_list、workspace_read、workspace_write 和管理员显式允许的 MCP 工具。写入可覆盖已有文件。写入和 MCP 调用遵循上面的工具审批规则。不要把敏感数据放进工作区，模型可接收文件内容。
+
+### 扩展安装中心
+
+启用 DSH 后打开工作台右侧「扩展」。两个页面都可搜索和筛选已安装项目。变更个人安装或 MCP 时需等待活动任务结束，若配置已变化请刷新后重试。
+
+- **MCP 市场**展示管理员预置及可选服务。展开可选项，核对传输方式和已授权工具，再安装。停用保留安装记录，卸载会删除该记录。预置项由部署管理员管理。
+- **Skills 安装中心**支持导入 UTF-8 Markdown 或 ZIP。ZIP 仅接受一份 SKILL.md，允许放在一层目录下，不解压到工作区，不安装脚本或依赖。上传最多 64 KiB，正文最多 8192 个字符。预览原文和 SHA-256 后确认技能标识和版本，可自动识别文件开头由三条短横线分隔的 name 和 version 字段。标识为小写字母开头的字母、数字或短横线，最多 48 个字符，版本为三段数字。再次导入同名技能时更换版本号可替换原文。
+- 每个运行环境最多保留 16 个个人技能，正文合计不超过 32768 个字符。已启用的指令随下一轮对话和定时任务发送给模型，请只安装可信内容。企业模式还可浏览共享版本并安装、切换或卸载。个人和共享技能分别管理，可能同时生效。
+- 个人技能正文和 MCP 安装状态保存在 DATA_DIR 下的 extensions.sqlite，需持久化和备份。单用户部署共用该文件。任务快照记录启用的版本和摘要。
 
 ### 配置 MCP
 
-由部署管理员在 .env 或 Kubernetes Secret 中添加以下可选配置，修改后重建容器或重启 Pod。示例中的地址、服务名和工具名需要替换。MCP_SERVERS 为单行 JSON 数组，MCP_ALLOWED_TOOLS 为逗号分隔的完整工具名。浏览器只显示启用的服务名和传输方式。
+由部署管理员在 .env 或 Kubernetes Secret 中添加以下可选配置，修改后重建容器或重启 Pod。示例中的地址、服务名和工具名需要替换。MCP_SERVERS 为单行 JSON 数组，MCP_ALLOWED_TOOLS 为逗号分隔的完整工具名。任务页显示启用的服务名和传输方式，扩展页还会显示授权工具，服务地址、命令和凭据留在服务端。
 
 ```dotenv
 MCP_SERVERS=[{"name":"docs","transport":"streamable-http","url":"https://mcp.example.com/mcp"}]
 MCP_ALLOWED_TOOLS=mcp__docs__search
 ```
+
+要提供可选服务，在 MCP_SERVERS 内为该项设置 enabled=false 并增加 marketplace 元数据。示例需要替换为实际可信服务。
+
+```dotenv
+MCP_SERVERS=[{"name":"docs","enabled":false,"transport":"streamable-http","url":"https://mcp.example.com/mcp","marketplace":{"version":"1.0.0","description":"检索团队文档"}}]
+MCP_ALLOWED_TOOLS=mcp__docs__search,mcp__docs__lookup
+```
+
+市场服务名使用与个人技能相同的标识规则，版本为三段数字，说明最多 512 个字符。每项至少批准一个工具，原始工具名仅含英文字母、数字、下划线和短横线，拼接后的完整工具名最多 64 个字符。市场自动按白名单生成 toolFilter，不要另配此字段。调整服务配置、授权工具或版本并重启后，旧安装需在页面确认更新。启动时不可连接的可选项会停用，修复后重新启用。移除市场条目并重启将清除其安装记录。
 
 支持 streamable-http、sse 和 stdio。stdio 需要 command 和 args，程序及依赖须已安装在容器内。仅配置可信服务，stdio 进程以应用用户运行，可访问该用户的数据。外部 MCP 可产生工作区以外的副作用，请限制工具权限和 Pod 出站网络。不要把密钥写入镜像或提交到版本库。
 
@@ -120,8 +173,15 @@ kubectl -n lobster port-forward service/lobster-web 8080:80
 | --- | --- |
 | GET /api/sessions?offset=0 | 按最近活动分页 |
 | GET 或 DELETE /api/sessions/{id} | 读取或删除一段对话 |
-| POST /api/chat | JSON 提交 prompt 和可选 id，逐行返回 JSON 文本增量 text，最后返回 id |
+| POST /api/chat | JSON 提交 prompt、可选 id 和 team 数组（analyst、planner、reviewer，不重复）。逐行返回 JSON，specialist 为角色进度的 JSON 字符串，text 为正文增量，最后返回 id |
+| GET、POST /api/extensions | 查看目录或提交 kind、name、revision、action，个人技能安装还需 version 和 content |
+| POST /api/extensions/preview | 二进制 Markdown 或 ZIP，返回预览原文、摘要和可识别的名称及版本 |
+| POST /api/sessions/fork | id 为源会话，turn 从 1 开始，返回新会话 id |
+| GET /api/approvals | 本账号仍有效的审批请求，包含实际调用参数 |
+| POST /api/approvals | 提交 id、runId 和 decision（allow 或 deny），重复或无效请求返回 409 |
 | GET /api/agent | DSH 启用状态和 MCP 配置摘要 |
+| GET /api/office | name 指定工作区路径，new=1 获取空白模板。响应头 x-office-version 为文件摘要 |
+| POST /api/office | name 和 revision 作为查询参数，正文为二进制。revision 留空仅允许新建，版本冲突返回 409 |
 | GET /api/files | 列表，附带 ?name=文件名 时读取内容 |
 | POST 或 DELETE /api/files | 传入 name 和写入时的 content |
 | GET、POST 或 DELETE /api/tasks | 列表、创建或删除。创建传入 prompt、schedule、zone，删除传入 id |

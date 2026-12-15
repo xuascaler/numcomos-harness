@@ -30,8 +30,9 @@ test('credential replacement requires a fresh key and exact HTTPS endpoint from 
   const patch = settingsPatch('alice', change);
   expect(patch.path).toMatch(/secrets\/lobster-u-alice-model$/);
   expect(patch.data).toEqual({ data: {
+    MODEL: null, MODEL_ALLOWLIST: null,
     MODEL_ENDPOINT: Buffer.from(endpoint).toString('base64'), MODEL_API_KEY: Buffer.from('secret').toString('base64'),
   } });
   expect(settingsPatch('alice', { action: Ops.resetProvider }).data)
-    .toEqual({ data: { MODEL_ENDPOINT: null, MODEL_API_KEY: null } });
+    .toEqual({ data: { MODEL: null, MODEL_ALLOWLIST: null, MODEL_ENDPOINT: null, MODEL_API_KEY: null } });
 });

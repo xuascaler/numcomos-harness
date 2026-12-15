@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { Action, isActive, Progress, Route, type Run, type RunEvent, State } from '../contract';
+import { CollaborationEvent } from './Collaboration';
 
 const en = {
   title: 'Run history', older: 'Older', latest: 'Latest', all: 'All runs', cancel: 'Stop',
@@ -63,6 +64,8 @@ function Timeline({ run, request }: { run: Run; request: Request }) {
     <small>{run.id} · {run.snapshot}</small>
     {events.filter(e => e.kind === Progress.dispatch || e.kind === Progress.accepted).map(e =>
       <div key={e.seq}>{new Date(e.at).toLocaleTimeString()} {runLabel(e.kind as 'dispatch' | 'accepted')}</div>)}
+    {events.filter(e => e.kind === Progress.approval || e.kind === Progress.specialist).map(event =>
+      <CollaborationEvent key={event.seq} event={event} />)}
     {events.filter(e => e.kind === Progress.tool).map(e =>
       <div key={e.seq}>{new Date(e.at).toLocaleTimeString()} {runLabel('tool')} · {e.text}</div>)}
     {events.filter(e => e.kind === Progress.artifact).map(e => {

@@ -9,6 +9,10 @@
 !apps/web/api/*.ts
 !apps/web/ui/*
 !apps/web/deploy/nginx.conf
+!src/main/office/blankDocuments.ts
+!src/main/office/core/officeZip.ts
+!src/shared/artifactPreview/blankDocument.ts
+!src/shared/office/core/officeFile.ts
 !src/main/libs/sse.ts
 !src/main/libs/dsh/dshHostManager.ts
 !src/main/libs/dsh/dshProfileManager.ts

@@ -44,6 +44,18 @@ OIDC_CLIENT_SECRET=replace-with-client-secret
 
 管理员为账号绑定该应用返回的精确 sub。系统按 issuer 和 sub 匹配，不按邮箱自动创建或匹配用户。浏览器点击「企业单点登录」。授权流程有效期五分钟且仅能使用一次。会话 Cookie 有效期八小时，退出仅清除本平台会话。要强制某个用户只用企业身份，绑定并验证成功后由另一管理员撤销该用户的令牌。企业目录停用用户时应同步在管理中心停用，不提供 SCIM 自动同步。
 
+### 协作、会话分叉和工具审批
+
+登录工作台后可选择只读协作角色、从任意已完成的回答分叉并处理待审批工具，详见[工作台说明](README.md#多-agent-协作与分叉)。每个账号在自己的运行时中处理审批，管理后台不提供跨用户审批。分支和协作角色共用该账号工作区。角色调用计入模型用量。
+
+升级时同步更新 Web 和用户运行时。**现有定时任务的写文件和 MCP 调用默认也需人工审批**。无人值守的任务请先核对必要权限，按用户在运行时 Secret 设置 SCHEDULED_AUTO_APPROVE 并重启对应 Pod，未列出的工具仍需审批。
+
+### MCP 市场与个人 Skills
+
+在每个用户的运行时 Secret 中配置 MCP_SERVERS 和 MCP_ALLOWED_TOOLS，按[扩展安装中心说明](README.md#扩展安装中心)声明可选服务并更新对应的 Pod。管理服务沿用账号鉴权、唤醒及路由机制。工作台「扩展」可浏览和管理该运行时的 MCP 与个人技能，也可直接选择下方的共享版本。用户无法从浏览器指定 MCP 命令、密钥或外部服务地址。
+
+个人技能和 MCP 安装记录位于各自 PVC 的 /data/extensions.sqlite，共享技能仍由控制数据库管理。重新分配账号或恢复卷时，请核对个人指令和已启用的服务。个人安装与共享安装独立，下架共享版本不会删除用户自行导入的副本。
+
 ### 共享 Skills
 
 管理员在「管理中心 → 共享 Skills」发布小写英文标识、三段数字版本和 Markdown 指令。版本发布后不可覆盖。用户查看内容后选择使用、切换版本或卸载。全员下架会移除所有对应安装。每版最多 8192 个字符，每人最多 16 项，安装结果序列化后最多 32768 个字符。
@@ -158,8 +170,23 @@ ADMIN_MODEL_ENDPOINTS=https://model.example.com/v1/chat/completions
 
 - 生成器为管理 API 分配独立的 lobster-operator 身份，允许 patch 已列出的用户 Deployment 和 scale 子资源。配置模型地址后还允许 patch 专用的 lobster-u-ID-model Secret。调度器仍只能修改 scale。应用只发送固定字段，Kubernetes RBAC 本身不限制 patch 的字段，请评估授予 Deployment 修改权限的风险。关闭功能时切回原身份并移除旧的 RoleBinding、Role 和 ServiceAccount，普通 apply 不会自动清理旧对象。
 - 进入「企业运维 → 运行环境」，先休眠目标环境，再展开「部署设置」。可设置 CPU 500 至 16000 毫核、内存 768 至 65536 MiB。仅改变 limits，保持 requests 和 PVC 不变。若模板调整过 requests，需保证上限满足集群约束。
-- 多个模型服务地址使用英文逗号分隔，要求完整的 HTTPS 地址，以 /chat/completions 结尾，不含用户信息、查询参数或片段。每次修改都要提交新密钥。专用 Secret 覆盖基础 Secret 的两个模型字段，恢复部署凭据会清除覆盖值。管理页面、审计和 PostgreSQL 不保存密钥。确保 HTTPS 入口、Secret 静态加密及日志脱敏已配置。
+- 多个模型服务地址使用英文逗号分隔，要求完整的 HTTPS 地址，以 /chat/completions 结尾，不含用户信息、查询参数或片段。运行环境中的手动修改每次都要提交新密钥，会解除供应商关联并恢复部署的模型列表。恢复部署凭据会清除四个模型覆盖值。管理接口和审计不返回或记录密钥。确保 HTTPS 入口、Secret 静态加密及日志脱敏已配置。
 - 唤醒后检查上报的资源及实际对话。面板记录最近一次在线提交的配置，手动重发 Deployment 清单可能覆盖在线调整，请同步维护部署配置。变更失败时先核对集群实际值再重试。
+
+### 模型供应商管理
+
+如需跨账号复用配置，在上节配置基础上为 private/platform.env 添加 PROVIDER_VAULT_KEY。可用以下命令生成 32 字节随机密钥并追加一次，已有此项时不要覆盖。
+
+```bash
+grep -q '^PROVIDER_VAULT_KEY=' private/platform.env || node -e "console.log('PROVIDER_VAULT_KEY='+require('node:crypto').randomBytes(32).toString('hex'))" >> private/platform.env
+```
+
+所有控制服务副本使用相同密钥，保存在平台 Secret 中，勿写入用户环境或版本库。更新 Secret 并重启控制服务。PostgreSQL 使用 AES-256-GCM 保存供应商密钥密文，绑定供应商 ID 和地址。请单独备份加密密钥，丢失或替换后需为每个供应商重新填写 API 密钥。
+
+1. 通过 /#admin 进入企业运维，打开「模型供应商」，新增名称、白名单地址和 API 密钥。编辑时密钥留空表示沿用，改变地址必须重填。
+2. 填写最多 50 个模型 ID，首个是默认模型。获取模型列表会请求同一服务的 /models，最多展示 500 个候选。也可手工输入。测试默认模型会发送一条短消息，可能产生费用。仅支持 OpenAI Chat Completions 兼容服务。
+3. 先在「运行环境」休眠目标账号，再在供应商下分配。系统将 MODEL_ENDPOINT、MODEL_API_KEY、MODEL、MODEL_ALLOWLIST 一次写入用户专属 Secret，清空原模型选择。唤醒后对话和定时任务使用新配置。分配会覆盖该账号的旧配置。
+4. 每次保存生成新版本，不自动更改已分配的账号。轮换密钥时逐个重新分配并验证，再撤销旧密钥。移出白名单不会撤销已经下发的密钥。删除前需将使用中的账号改派或恢复默认值。数据库与 Kubernetes 无跨系统事务，调用中断时请核对实际 Secret 与后台记录。
 
 ### Webhook 告警
 

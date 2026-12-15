@@ -63,3 +63,14 @@ main.standalone { max-width:1100px; display:block; overflow:auto }
 .standalone dialog.center { position:static; width:100%; max-height:none; padding:10px 0; margin:0 }
 .standalone>div { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 .standalone strong { margin:0 auto 0 0 }
+.file-row,.chat-actions { display:flex; align-items:center; gap:4px }
+.file-row button:first-child { flex:1; text-align:left }
+.chat-actions { justify-content:flex-end }
+.search { padding:3px; background:white }
+.search input { width:100%; border:none; padding:6px; background:none }
+.search button { padding:4px 9px; color:inherit; background:none }
+.ops .providers { padding:0; min-width:0 }
+.providers small,.providers label { display:block; margin:10px 0; overflow-wrap:anywhere }
+.providers label input:not([type=checkbox]),.ops .providers label select { display:block; margin-top:4px; width:100%; max-width:100% }
+.providers .choices { max-height:180px; overflow:auto; padding:0 8px; background:#f4f4f6; border-radius:10px }
+.providers .bar button:not(:first-child) { color:inherit; background:#f4f4f6 }

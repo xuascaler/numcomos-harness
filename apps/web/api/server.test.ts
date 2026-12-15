@@ -9,8 +9,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 
-import { Action, Progress, Role, Route, State } from '../contract';
+import { Action, Decision, Extension, ExtensionAction, Progress, Role, Route, Specialist, State } from '../contract';
 import { type Agent, TurnCancelled } from './agent';
+import { extensions } from './extensions';
 import { createBackend } from './server';
 import { Workspace } from './workspace';
 
@@ -62,22 +63,30 @@ const post = (data: unknown, path: string = Route.chat) =>
   fetch(base + path, { method: 'POST', headers, body: JSON.stringify(data) });
 const get = async (path: string) => (await fetch(base + path, { headers })).json();
 
-async function withAgent(confirmCancel = true, owner?: string) {
+async function withAgent(confirmCancel = true, owner?: string, approval = false) {
   await close(api);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let calls = 0;
   let stopped = false;
+  const market = extensions(':memory:', [], [], async () => ({}));
+  const prompts: string[] = [];
   const agent: Agent = {
+    market,
     models: [config.model, 'alternate'], files: new Workspace(dir), mcp: [], instructions: '', syncSkills: () => {},
     snapshot: { version: 'test', tools: [], skills: undefined },
-    create: async () => 'native', ready: () => true, close: async () => {}, remove: async () => ({}),
+    create: async () => 'native', ready: () => true, close: async () => market.close(), remove: async () => ({}),
     cancel: async () => { stopped = true; release(); return { accepted: true }; },
-    async *run(_native, _prompt, _signal, _request, dispatch, accept, observe, _context, _model, meter) {
+    async *run(_native, prompt, _signal, _request, dispatch, accept, observe, _context, _model, meter, authorize) {
+      prompts.push(prompt);
       calls++;
       dispatch();
       accept();
       meter?.(120, 15);
+      if (approval && !await authorize!('workspace_write', { name: 'run.txt', content: 'private' })) {
+        yield 'denied';
+        return;
+      }
       observe('workspace_write', { name: 'run.txt', content: 'snapshot' });
       yield 'first';
       await gate;
@@ -90,8 +99,106 @@ async function withAgent(confirmCancel = true, owner?: string) {
   const start = () => fetch(base + Route.chat, {
     method: 'POST', headers: { ...headers, 'Idempotency-Key': 'chat-key' }, body: JSON.stringify({ prompt: 'hi' }),
   });
-  return { start, calls: () => calls, finish: release };
+  return { start, prompts, calls: () => calls, finish: release };
 }
+
+test('branches copy a committed prefix, keep independent context and survive source deletion', async () => {
+  const mock = await withAgent();
+  mock.finish();
+  const first = await mock.start();
+  const id = JSON.parse((await first.text()).trim().split('\n').at(-1)!).id;
+  await (await post({ id, prompt: 'later secret' })).text();
+  expect((await post({ id, turn: 3 }, Route.fork)).status).toBe(409);
+  const child = await (await post({ id, turn: 1 }, Route.fork)).json();
+  expect(child.id).not.toBe(id);
+  expect(await get(Route.sessions + '/' + child.id)).toHaveLength(2);
+  expect((await fetch(base + Route.sessions + '/' + id, { method: 'DELETE', headers })).status).toBe(204);
+  await (await post({ id: child.id, prompt: 'branch question' })).text();
+  expect(mock.prompts.at(-1)).toContain('firstsecond');
+  expect(mock.prompts.at(-1)).not.toContain('later secret');
+  expect(await get(Route.sessions + '/' + child.id)).toHaveLength(4);
+  expect((await post({ team: [Specialist.analyst, Specialist.analyst], prompt: 'invalid' })).status).toBe(400);
+});
+
+test('cancelling during parallel consultation stops before synthesis and invalidates approvals', async () => {
+  const mock = await withAgent();
+  try {
+    const response = await post({ team: [Specialist.planner, Specialist.reviewer], prompt: 'parallel' });
+    const id = response.headers.get('x-run-id')!;
+    await expect.poll(() => mock.calls()).toBe(2);
+    expect((await post({}, Route.runs + '/' + id + '/' + Action.cancel)).status).toBe(202);
+    mock.finish();
+    await response.text();
+    expect((await get(Route.runs + '/' + id + '/events')).status).toBe(State.cancelled);
+    expect(mock.calls()).toBe(2);
+    expect(await get(Route.approvals)).toEqual([]);
+  } finally { mock.finish(); }
+});
+
+test('approval API requires authentication, denies replay and does not persist tool arguments', async () => {
+  const mock = await withAgent(true, undefined, true);
+  mock.finish();
+  const response = await mock.start();
+  expect((await fetch(base + Route.approvals)).status).toBe(401);
+  await expect.poll(async () => (await get(Route.approvals)).length).toBe(1);
+  const [approval] = await get(Route.approvals);
+  const decision = { id: approval.id, runId: approval.runId, decision: Decision.deny };
+  expect((await post(decision, Route.approvals)).status).toBe(204);
+  expect((await post({ ...decision, decision: Decision.allow }, Route.approvals)).status).toBe(409);
+  expect(await response.text()).toContain('denied');
+  const log = await get(Route.runs + '/' + approval.runId + '/events');
+  expect(JSON.stringify(log)).not.toContain('private');
+  expect(await get(Route.approvals)).toEqual([]);
+});
+
+test('import preserves binary content and never overwrites duplicates', async () => {
+  await withAgent();
+  expect((await post({}, Route.folder + '?name=docs')).status).toBe(201);
+  const url = base + Route.transfer + '?name=docs%2Fdata.bin';
+  const bytes = Buffer.from([0,255,42]);
+  const upload = (body: string | Uint8Array<ArrayBuffer>) => fetch(url, { headers, method: 'POST', body });
+  expect(await (await upload(bytes)).json()).toEqual({ name: 'data.bin' });
+  expect(await (await upload('other')).json()).toEqual({ name: 'data (1).bin' });
+  expect(Buffer.from(await (await fetch(url, { headers })).arrayBuffer())).toEqual(bytes);
+  expect((await fetch(base + Route.files + '?name=docs%2Fdata.bin', { headers })).status).toBe(413);
+  expect(await get(Route.folder + '?name=docs')).toHaveLength(2);
+});
+
+test('Office templates round-trip with revision checks and package validation', async () => {
+  await withAgent();
+  for (const extension of ['docx','xlsx','pptx']) {
+    const path = base + Route.office + '?name=sample.' + extension;
+    const blank = await fetch(path + '&new=1', { headers });
+    expect(blank.status).toBe(200);
+    const data = await blank.arrayBuffer();
+    const save = (revision: string, body: ArrayBuffer | string) =>
+      fetch(path + '&revision=' + revision, { method: 'POST', headers, body });
+    expect((await save('', 'corrupt')).status).toBe(400);
+    const { revision } = await (await save('', data)).json();
+    expect(revision).toMatch(/^[a-f0-9]{64}$/);
+    expect((await save('', data)).status).toBe(409);
+    expect((await save('stale', data)).status).toBe(409);
+    expect((await save(revision, data)).status).toBe(200);
+    const saved = await fetch(path, { headers });
+    expect(saved.headers.get('x-office-version')).toBe(revision);
+    expect(Buffer.from(await saved.arrayBuffer())).toEqual(Buffer.from(data));
+  }
+});
+
+test('workbench detects concurrent edits and duplicate creation without losing server changes', async () => {
+  await withAgent();
+  const name = 'report.md';
+  const create = () => post({ name, content: 'original', revision: null }, Route.files);
+  const { revision } = await (await create()).json();
+  expect(revision).toMatch(/^[0-9a-f]{64}$/);
+  expect((await create()).status).toBe(409);
+  const edit = (content: string) => post({ name, content, revision }, Route.files);
+  expect((await edit('updated')).status).toBe(200);
+  expect((await edit('stale')).status).toBe(409);
+  const saved = await get(Route.files + '?name=' + name);
+  expect(saved.content).toBe('updated');
+  expect(saved.revision).not.toBe(revision);
+});
 
 test('managed worker accepts only its assigned account and current generation', async () => {
   await withAgent(true, 'alice');
@@ -140,6 +247,22 @@ test('managed scheduling respects pause and reports usage without prompts or sec
     mock.finish();
     db.close();
   }
+});
+
+test('extension changes require authentication and an idle runtime', async () => {
+  const mock = await withAgent();
+  const data = { kind: Extension.skill, action: ExtensionAction.install, name: 'test', content: 'demo', version: '1.0.0', revision: '' };
+  expect((await fetch(base + Route.extensions)).status).toBe(401);
+  const preview = await fetch(base + Route.skillPreview, { headers, method: 'POST', body: data.content });
+  expect(await preview.json()).toMatchObject({ content: data.content });
+  try {
+    const response = await mock.start();
+    expect((await post(data, Route.extensions)).status).toBe(409);
+    mock.finish();
+    await response.text();
+    expect((await post(data, Route.extensions)).status).toBe(200);
+    expect(await get(Route.extensions)).toMatchObject([{ name: data.name, enabled: true }]);
+  } finally { mock.finish(); }
 });
 
 test('disconnect leaves the agent running and the same key replays without redispatch', async () => {
@@ -219,6 +342,9 @@ test('commits complete turns across restarts and deletes history', async () => {
   await close(api);
   base = await listen(api = createBackend(config));
   expect((await get(Route.sessions)).items).toEqual([{ id, title: 'hi' }]);
+  expect((await get(Route.sessions + '?offset=0&q=你好')).items).toEqual([{ id, title: 'hi' }]);
+  expect((await get(Route.sessions + '?offset=1&q=HI')).items).toEqual([]);
+  expect((await get(Route.sessions + '?q=%25')).items).toEqual([]);
   const path = Route.sessions + '/' + id;
   const previous = await get(path);
   expect(previous).toHaveLength(2);

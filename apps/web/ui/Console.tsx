@@ -1,9 +1,13 @@
-import { useRef, useState } from 'react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Route, State, type Task } from '../contract';
+import { Extensions } from './Extensions';
+import { Files } from './Files';
 import { requestKey, runLabel, RunMonitor } from './RunMonitor';
 
 const en = {
+  extensions: 'Extensions', expand: 'Expand', shrink: 'Restore',
   execute: 'Run now', runs: 'Run history', back: 'Back to server',
   panel: 'Server', files: 'Workspace', tasks: 'Scheduled tasks', save: 'Save', remove: 'Delete',
   name: 'File name', content: 'UTF-8 text', schedule: 'Cron (5 fields)', prompt: 'Task instructions',
@@ -12,6 +16,7 @@ const en = {
   next: 'Next run', result: 'View result', empty: 'None', new: 'New file', overwrite: 'Replace this file?',
 };
 const zh: typeof en = {
+  extensions: '扩展', expand: '展开', shrink: '还原',
   execute: '立即执行', runs: '执行记录', back: '返回服务器面板',
   panel: '服务器', files: '工作区', tasks: '定时任务', save: '保存', remove: '删除',
   name: '文件名', content: 'UTF-8 文本', schedule: 'Cron（五段）', prompt: '任务指令',
@@ -21,19 +26,21 @@ const zh: typeof en = {
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 
-export function Console({ request, view, disabled }: {
+const Tab = { files: 'files', tasks: 'tasks', runs: 'runs', extensions: 'extensions' } as const;
+export function Console({ request, view, visible, close, reference, disabled, managed }: {
+  managed: boolean;
   request: (path: string, init?: RequestInit) => Promise<Response>;
   view: (id: string) => void;
-  disabled: boolean;
+  reference: (path: string) => void;
+  visible: boolean; close: () => void; disabled: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const [history, inspect] = useState<string>();
+  const [tab, switchTab] = useState<keyof typeof Tab>(Tab.files);
+  const [wide, expand] = useState(false);
+  const [history, setHistory] = useState('');
+  function inspect(id: string) { setHistory(id); switchTab(Tab.runs); }
   const manualKey = useRef(new Map<string, string>());
-  const [files, list] = useState<string[]>([]);
   const [tasks, schedule] = useState<Task[]>([]);
   const [servers, sync] = useState<string[]>([]);
-  const [name, select] = useState('');
-  const [content, edit] = useState('');
   const [prompt, change] = useState('');
   const [cron, setCron] = useState('0 9 * * *');
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -43,7 +50,7 @@ export function Console({ request, view, disabled }: {
     const info = await (await request(Route.agent)).json();
     sync(info.mcp.filter((s: { enabled: boolean }) => s.enabled)
       .map((s: { name: string; transport: string }) => s.name + ' · ' + s.transport));
-    list(await (await request(Route.files)).json());
+
     schedule(await (await request(Route.tasks)).json());
   }
   async function run(fn: () => Promise<void>) {
@@ -51,44 +58,33 @@ export function Console({ request, view, disabled }: {
     wait(true);
     try { await fn(); } catch { warn(true); } finally { wait(false); }
   }
-  function reset() { select(''); edit(''); }
+  useEffect(() => {
+    if (visible && tab === Tab.tasks) void run(refresh);
+    // Reload the task list when switching to it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, tab]);
   function remove(path: string, value: object) {
     if (confirm(t('confirm'))) void run(async () => {
       await request(path, { method: 'DELETE', body: JSON.stringify(value) });
-      if (path === Route.files) reset();
       await refresh();
     });
   }
-  return <>
-    <button disabled={disabled} onClick={() => { ref.current?.showModal(); void run(refresh); }}>DSH · {t('panel')}</button>
-    <dialog ref={ref} onClose={() => inspect(undefined)}>
-      <button onClick={() => ref.current?.close()}>{t('close')}</button>
-      <button onClick={() => {
-        inspect(history === undefined ? '' : undefined);
-        if (history !== undefined) void run(refresh);
-      }}>{t(history === undefined ? 'runs' : 'back')}</button>
-      {history !== undefined ? <RunMonitor key={history} request={request} taskId={history}
-        clear={() => inspect('')} changed={refresh}
-        view={id => { ref.current?.close(); view(id); }} /> : <>
+  return <div hidden={!visible} className={wide ? 'dock wide' : 'dock'}>
+    <div className="tools dock-tabs">
+      {Object.values(Tab).map(key => <button key={key} aria-current={tab === key}
+        onClick={() => { switchTab(key); setHistory(''); }}>{t(key)}</button>)}
+      <button title={t(wide ? 'shrink' : 'expand')} onClick={() => expand(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</button>
+      <button title={t('close')} onClick={close}><X /></button>
+    </div>
+    <div hidden={tab !== Tab.files}><Files disabled={disabled} request={request} visible={visible && tab === Tab.files} reference={reference} /></div>
+    {visible && tab === Tab.extensions && <Extensions managed={managed} request={request} disabled={disabled} />}
+    {visible && tab === Tab.runs && <RunMonitor key={history} request={request} taskId={history}
+      clear={() => inspect('')} changed={refresh} view={id => { if (!disabled) view(id); }} />}
+    <div hidden={tab !== Tab.tasks}>
       <button disabled={busy} onClick={() => run(refresh)}>{t('refresh')}</button>
       {error && <em role="alert">{t('error')}</em>}
       <fieldset disabled={busy}>
         <h3>MCP</h3>{servers.join(', ') || t('empty')}
-        <h3>{t('files')}</h3>
-        <button onClick={reset}>＋ {t('new')}</button>
-        {files.map(file => <button key={file} onClick={() => run(async () => {
-          const data = await (await request(Route.files + '?name=' + encodeURIComponent(file))).json();
-          select(file);
-          edit(data.content);
-        })}>{file}</button>)}
-        <input placeholder={t('name')} value={name} onChange={e => select(e.target.value)} />
-        <textarea rows={6} placeholder={t('content')} value={content} onChange={e => edit(e.target.value)} />
-        <button disabled={!name} onClick={() => run(async () => {
-          if (files.includes(name) && !confirm(t('overwrite'))) return;
-          await request(Route.files, { method: 'POST', body: JSON.stringify({ name, content }) });
-          await refresh();
-        })}>{t('save')}</button>
-        <button disabled={!files.includes(name)} onClick={() => remove(Route.files, { name })}>{t('remove')}</button>
         <h3>{t('tasks')}</h3>
         <label>{t('schedule')}<input value={cron} onChange={e => setCron(e.target.value)} /></label>
         <label>{t('zone')}<input value={zone} onChange={e => setZone(e.target.value)} /></label>
@@ -102,7 +98,7 @@ export function Console({ request, view, disabled }: {
           <b>{task.prompt}</b>
           <div>{task.schedule} · {task.zone} · {runLabel(task.status)}</div>
           <div>{t('next')} {new Date(task.due).toLocaleString()}</div>
-          {task.result && <button onClick={() => { ref.current?.close(); view(task.result!); }}>{t('result')}</button>}
+          {task.result && <button disabled={disabled} onClick={() => view(task.result!)}>{t('result')}</button>}
           <button onClick={() => inspect(task.id)}>{t('runs')}</button>
           <button disabled={task.status === State.running || task.status === State.review} onClick={() => run(async () => {
             const key = manualKey.current.get(task.id) ?? requestKey();
@@ -116,7 +112,6 @@ export function Console({ request, view, disabled }: {
           <button onClick={() => remove(Route.tasks, { id: task.id })}>{t('remove')}</button>
         </article>)}
       </fieldset>
-      </>}
-    </dialog>
-  </>;
+    </div>
+  </div>;
 }

@@ -1,0 +1,143 @@
+[hidden] { display:none!important }
+:root {
+  color-scheme:light; --paper:#fff; --rail:#f6f7f9; --chip:#edf0f4; --ink:#21262f; --muted:#626d7c;
+  --line:#dde2e9; --accent:#c33e27; --tint:#fff0ea; --hot:#a93420; --good:#198362;
+}
+:root[data-theme=dark] { color-scheme:dark }
+@media (prefers-color-scheme:dark) { :root:not([data-theme=light]) { color-scheme:dark } }
+@supports (color:light-dark(white,black)) {
+  :root {
+    --paper:light-dark(#fff,#191b20); --rail:light-dark(#f6f7f9,#131519); --chip:light-dark(#edf0f4,#292d34);
+    --ink:light-dark(#21262f,#e5e8ef); --muted:light-dark(#626d7c,#a3adbc); --line:light-dark(#dde2e9,#353a42);
+    --tint:light-dark(#fff0ea,#432921); --hot:light-dark(#a93420,#ffac91); --good:light-dark(#198362,#79dab7);
+  }
+}
+body,dialog,.search { background:var(--paper); color:var(--ink) }
+input,textarea,select { background:var(--paper); color:var(--ink) }
+button,.ops .cards>div,.ops .readings span,dialog input,dialog textarea,.timeline,.center p { background:var(--chip); color:var(--ink) }
+button:hover,button[aria-current=true] { background:var(--tint); color:var(--hot) }
+form,input,.ops td,.ops th,.center details,.runs article { border-color:var(--line) }
+small,b { color:var(--muted) }
+em { color:var(--hot) }
+.studio { display:flex; width:100%; height:100%; font-size:14px; isolation:isolate }
+.studio aside { background:var(--rail); flex:none; width:246px; border-right:1px solid var(--line); padding:16px; overflow:auto }
+.studio aside strong { margin:0 auto 0 0; font-size:18px; gap:7px }
+.studio aside img { width:30px }
+.studio aside>small { margin-top:12px; font-size:12px; font-weight:600 }
+.studio nav { min-height:90px }
+.studio button { border-radius:9px; padding:8px 11px; line-height:1.5 }
+.studio svg { width:17px; height:17px; flex:none; vertical-align:middle }
+.studio .accent,.studio .composer button { background:var(--accent); color:white }
+.studio .accent:hover,.studio .composer button:hover { background:#a73320 }
+.tools,.profile { display:flex; align-items:center; gap:4px }
+.tools button,.studio .copy,.profile button { background:transparent; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:8px }
+.tools button:hover,.profile button:hover,.studio .copy:hover { background:var(--chip) }
+.tools button[aria-current=true],.studio nav button[aria-current=true] { background:var(--tint); color:var(--hot) }
+.profile { justify-content:space-between; border-top:1px solid var(--line); padding-top:10px }
+.profile small,.chat-title,.crumb,.crumb span,.tabstrip button { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.studio .conversation { margin:0; padding:0; max-width:none; gap:0; background:var(--paper) }
+.conversation header { border-bottom:1px solid var(--line); padding:10px 16px; min-height:58px }
+.chat-title { flex:1; font-weight:600; padding-left:6px }
+.conversation .thread { padding:0 max(5%,calc((100% - 760px)/2)); font-size:16px }
+.welcome { display:grid; justify-items:center; gap:10px; margin:clamp(35px,24vh,260px) auto 0 }
+.welcome img { width:64px }
+.welcome h1 { margin:0; font-size:clamp(22px,2.3vw,30px); letter-spacing:-.03em }
+.welcome small { color:var(--good); font-size:12px }
+.thread article { margin:30px 0 }
+.thread .question { margin-left:auto; width:fit-content; max-width:88%; padding:10px 16px; border-radius:17px 17px 3px 17px; background:var(--rail) }
+.thread .question b { display:none }
+.thread .answer b { color:var(--hot) }
+.studio .copy { color:var(--muted); font-size:12px; padding:2px 4px }
+.conversation>em { padding:0 5% }
+.studio .composer { display:block; margin:14px auto 24px; padding:12px; width:min(92%,760px); border-radius:20px; box-shadow:0 5px 22px #2025360a }
+.composer:focus-within { border-color:var(--accent) }
+.composer textarea { display:block; width:100%; min-height:78px; padding:6px; outline:none; font-size:16px; max-height:26vh; field-sizing:content }
+.composer .tools { justify-content:space-between; padding-left:6px }
+.composer small { font-size:12px }
+.studio .composer button { padding:9px 16px; margin-left:auto }
+.dock { flex:none; width:clamp(360px,33vw,680px); border-left:1px solid var(--line); overflow:auto; background:var(--paper); overflow-wrap:anywhere }
+.dock.wide { width:min(55vw,calc(100% - 575px)) }
+.dock .dock-tabs { position:sticky; top:0; background:var(--paper); z-index:1; padding:10px; border-bottom:1px solid var(--line); min-height:58px }
+.dock-tabs button:nth-child(5) { margin-left:auto }
+.studio .dock-tabs { flex-wrap:wrap }
+.dock fieldset { margin:0; padding:14px }
+.dock input:not([hidden]),.dock textarea { display:block; width:100%; background:var(--rail); border-radius:9px; margin:8px 0; padding:9px }
+.dock article button { margin:4px }
+.dock h3 { margin:10px 0 }
+.dock .tools .crumb { justify-content:flex-start; flex:1; text-align:left }
+.crumb svg { color:var(--muted) }
+.listing { overflow:auto; max-height:25vh; padding:4px 0 }
+.listing small { white-space:nowrap; font-size:12px }
+.dock .drop { width:100%; background:var(--rail); border:1px dashed var(--line); color:var(--muted); margin:8px 0 }
+.explorer output { color:var(--hot) }
+.tabstrip { display:flex; overflow:auto; padding-top:8px; border-bottom:1px solid var(--line) }
+.tabstrip .tools { gap:0; border-right:1px solid var(--line) }
+.tabstrip button:first-child { max-width:155px; display:block }
+.editor { padding:10px 0 }
+.editor .tools { margin-top:8px }
+.editor textarea,.editor pre,.prose pre { font:14px/1.65 ui-monospace,monospace; white-space:pre; overflow:auto; tab-size:2 }
+.editor textarea { min-height:36vh; resize:vertical }
+.picture { display:block; max-width:100%; width:auto; max-height:65vh; margin:12px auto }
+.prose { white-space:normal; overflow-wrap:anywhere; overflow:auto; line-height:1.75 }
+.prose h1,.prose h2,.prose h3 { text-align:left; margin:1em 0 .4em; font-size:1.25em }
+.prose h1 { font-size:1.6em }
+.prose p { margin:.6em 0 }
+.prose pre,.prose code { background:var(--rail); padding:3px; border-radius:5px }
+.prose pre { padding:14px }
+.prose blockquote { border-left:3px solid var(--line); color:var(--muted); padding-left:12px; margin:8px 0 }
+.prose table { border-collapse:collapse }
+.prose th,.prose td { border:1px solid var(--line); padding:5px 10px }
+.scrim { display:none }
+@media(max-width:1100px) {
+  .dock.wide { position:fixed; right:0; inset-block:0; width:75vw; z-index:3; box-shadow:-10px 0 24px #0001 }
+}
+@media(max-width:900px) {
+  .studio aside,.studio .dock { position:fixed; top:0; bottom:0; z-index:3 }
+  .studio aside { left:0; width:min(86vw,300px); flex-direction:column }
+  .studio aside strong { display:flex }
+  .studio nav,.studio small { display:block }
+  .studio .dock { right:0; width:min(100vw,520px); box-shadow:-20px 0 40px #0002 }
+  .studio .dock.wide { width:100vw }
+  .studio .scrim { display:block; position:fixed; inset:0; z-index:2; background:#0005 }
+  .conversation header { padding:8px; gap:1px }
+  .dock-toggle span { display:none }
+  .studio .composer { margin-bottom:12px }
+}
+@media(max-width:520px) {
+  .studio .dock-tabs { gap:1px; padding:6px; flex-wrap:wrap }
+  .dock-tabs button:nth-child(5) { display:none }
+  .dock-tabs button:last-child { margin-left:auto }
+  .studio .dock-tabs button { padding:7px 5px }
+}
+.office-new { justify-content:space-between; flex-wrap:wrap }
+.office .tools { flex-wrap:wrap }
+.office select { max-width:100%; border:1px solid var(--line); padding:6px; border-radius:6px }
+.grid-scroll,.word-page,.slide-page { max-height:52vh; overflow:auto; margin:12px 0; border:1px solid var(--line); border-radius:8px }
+.grid-scroll table { border-spacing:0 }
+.grid-scroll td,.grid-scroll th { padding:0; border-right:1px solid var(--line); border-bottom:1px solid var(--line) }
+.grid-scroll th { background:var(--chip); padding:4px; min-width:34px; position:sticky; left:0 }
+.grid-scroll thead th { top:0; z-index:1 }
+.office .grid-scroll input { margin:0; border:0; border-radius:0; width:110px; padding:5px; background:var(--paper) }
+.office .grid-scroll input:focus { outline:2px solid var(--accent); outline-offset:-2px }
+.office .grid-scroll input:read-only { color:var(--muted); background:var(--rail) }
+.word-page,.slide-page { padding:14px; box-shadow:0 5px 14px #0001 }
+.office textarea { min-height:38px; margin:4px 0; field-sizing:content; background:var(--paper); border:1px dashed var(--line); resize:vertical; font:16px/1.5 system-ui }
+.slide-page { aspect-ratio:16/9; display:grid; align-content:safe center }
+.slide-page textarea { text-align:center }
+.slide-page>div:first-child textarea { font-weight:600; font-size:20px }
+.extensions .tools { flex-wrap:wrap }
+.extensions .tools button[aria-current=true] { color:var(--hot); background:var(--tint) }
+.extensions details,.extensions form { display:block; border:1px solid var(--line); border-radius:12px; padding:12px; margin:10px 0 }
+.extensions summary,.extensions .drop { cursor:pointer; font-weight:600 }
+.extensions small,.extensions .drop { display:block; margin:8px 0 }
+.extensions pre { white-space:pre-wrap; font:inherit; max-height:280px; overflow:auto; padding:10px; background:var(--rail); border-radius:8px }
+.extensions [role=status] { color:var(--hot); margin:8px 0 }
+.extensions form button { margin-right:8px }
+.collaboration { width:min(92%,760px); margin:0 auto; max-height:35vh; overflow:auto; flex-shrink:0; overflow-wrap:anywhere }
+.collaboration .tools { justify-content:space-between; flex-wrap:wrap }
+.collaboration summary,.collaboration label { cursor:pointer; font-size:14px }
+.collaboration label { margin-right:14px }
+.collaboration .approval { border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:6px }
+.approval pre { white-space:pre-wrap; overflow:auto; max-height:16vh; background:var(--rail); padding:10px; border-radius:8px }
+.approval button { margin-right:8px }
+.studio .collaboration+.composer { margin-top:4px }

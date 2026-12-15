@@ -8,25 +8,32 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { readOpenAIChatStreamEvent, splitSseEvents } from '../../../src/main/libs/sse';
 import { COWORK_SESSION_PAGE_SIZE } from '../../../src/shared/cowork/constants';
-import { Action, type Frame, isActive, type Message, Progress, Role, Route, State } from '../contract';
+import { Action, type Frame, isActive, type Message, Progress, Role, Route, State, transferLimit } from '../contract';
 import type { Agent } from './agent';
+import { validTeam } from './collaboration';
+import { previewSkill } from './extensions';
 import { sampler } from './metrics';
+import { officeBytes } from './office';
 import { atomic, Conflict, createRuns } from './runs';
 import { createTasks } from './tasks';
 
 type Config = { database: string; token: string; model: string; endpoint: string; key: string; owner?: string };
 const Method = { get: 'GET', post: 'POST', delete: 'DELETE' } as const;
-const digest = (value: string) => createHash('sha256').update(value).digest();
+const digest = (value: string | Buffer) => createHash('sha256').update(value).digest();
 
-async function body(req: IncomingMessage) {
+async function bytes(req: IncomingMessage, limit: number) {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 2 ** 20) throw new RangeError();
+    if (size > limit) throw new RangeError();
     parts.push(chunk);
   }
-  return JSON.parse(Buffer.concat(parts).toString());
+  return Buffer.concat(parts);
+}
+
+async function body(req: IncomingMessage) {
+  return JSON.parse((await bytes(req, 2 ** 20)).toString());
 }
 
 async function* deltas(response: Response) {
@@ -112,6 +119,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       const events = runs.events(id, after);
       for (const event of events) {
         after = event.seq;
+        if (event.kind === Progress.specialist) await send(res, { specialist: event.text }, signal);
         if (event.kind === Progress.text) await send(res, { text: event.text }, signal);
       }
       if (events.length === 100) continue;
@@ -197,6 +205,42 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
           return reply(200, { ...status(), metrics: sample(config.model, agent.models, agent.mcp.filter(m => m.enabled).length) });
         }
       }
+      if (agent && url === Route.approvals) {
+        if (method === Method.get) return reply(200, runs.approvals.list());
+        if (method !== Method.post) return reply(405);
+        const data = await body(req);
+        if (!data || typeof data.id !== 'string' || typeof data.runId !== 'string') return reply(400);
+        if (runs.get(data.runId)?.status !== State.running ||
+          !runs.approvals.decide(data.id, data.runId, data.decision)) return reply(409);
+        return reply(204);
+      }
+      if (url === Route.fork && method === Method.post) {
+        const data = await body(req);
+        if (!data || typeof data.id !== 'string' || !Number.isSafeInteger(data.turn) || data.turn < 1) return reply(400);
+        if (active.has(data.id) || runs.blocked(data.id)) return reply(409);
+        const child = randomUUID();
+        atomic(db, () => {
+          const copied = db.prepare(`INSERT INTO turns(session,prompt,answer)
+            SELECT ?,prompt,answer FROM turns WHERE session=? ORDER BY seq LIMIT ?`).run(child, data.id, data.turn);
+          if (copied.changes !== data.turn) throw new Conflict();
+          db.prepare('INSERT INTO session_branches VALUES(?,?,?)').run(child, data.id, data.turn);
+        });
+        return reply(201, { id: child });
+      }
+      if (agent && url === Route.skillPreview && method === Method.post) {
+        return reply(200, previewSkill(await bytes(req, 65536)));
+      }
+      if (agent && url === Route.extensions) {
+        if (method === Method.get) return reply(200, agent.market.list());
+        if (method !== Method.post) return reply(405);
+        const input = await body(req);
+        if (!input || typeof input !== 'object') return reply(400);
+        if (busy || restarting || !agent.ready() || db.prepare('SELECT 1 FROM task_runs WHERE status IN (?,?) LIMIT 1')
+          .get(State.running, State.cancelling)) return reply(409);
+        busy++;
+        counted = true;
+        return reply(await agent.market.change(input));
+      }
       if (url === Route.agent && method === Method.get) return reply(200, {
         enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,
         active: db.prepare('SELECT COUNT(*) AS n FROM task_runs WHERE status IN (?,?)')
@@ -239,12 +283,62 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
           return reply(204);
         }
       }
+      if (agent && path.pathname === Route.office) {
+        const name = path.searchParams.get('name') ?? '';
+        if (method === Method.get) {
+          const blank = path.searchParams.get('new') === '1';
+          const file = officeBytes(name, blank ? undefined : agent.files.download(name));
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'x-office-version': digest(file).toString('hex') });
+          res.end(file);
+          return;
+        }
+        if (method === Method.post) {
+          const revision = path.searchParams.get('revision');
+          if (revision === null) return reply(400);
+          const file = officeBytes(name, await bytes(req, transferLimit));
+          if (revision && digest(agent.files.download(name)).toString('hex') !== revision) return reply(409);
+          agent.files.saveOffice(name, file, !revision);
+          return reply(200, { revision: digest(file).toString('hex') });
+        }
+        return reply(405);
+      }
+      if (agent && path.pathname === Route.folder) {
+        const name = path.searchParams.get('name') ?? '';
+        if (method === Method.get) return reply(200, agent.files.entries(name));
+        if (method === Method.post) {
+          agent.files.mkdir(name);
+          return reply(201);
+        }
+      }
+      if (agent && path.pathname === Route.transfer) {
+        const name = path.searchParams.get('name');
+        if (method === Method.post) return reply(201, { name: agent.files.upload(name, await bytes(req, transferLimit)) });
+        if (method === Method.get) {
+          const file = agent.files.download(name);
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment' });
+          res.end(file);
+          return;
+        }
+      }
       if (agent && url === Route.files && method === Method.get) return reply(200, agent.files.list());
       if (agent && url.startsWith(Route.files + '?name=') && method === Method.get) {
-        return reply(200, { content: agent.files.read(new URLSearchParams(url.split('?')[1]).get('name')) });
+        const content = agent.files.read(path.searchParams.get('name'));
+        return reply(200, { content, revision: digest(content).toString('hex') });
       }
       if (agent && url === Route.files && (method === Method.post || method === Method.delete)) {
         const data = await body(req);
+        if (method === Method.post && data?.revision !== undefined) {
+          if (data.revision === null) {
+            if (typeof data.content !== 'string' || Buffer.byteLength(data.content) > 512000) throw new RangeError();
+            agent.files.create(data.name, data.content);
+          } else {
+            if (typeof data.revision !== 'string' || digest(agent.files.read(data.name)).toString('hex') !== data.revision) {
+              return reply(409);
+            }
+            agent.files.write(data.name, data.content);
+          }
+          return reply(200, { revision: digest(data.content).toString('hex') });
+        }
         if (method === Method.post) agent.files.write(data?.name, data?.content);
         else agent.files.remove(data?.name);
         return reply(204);
@@ -263,13 +357,19 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       if (method === Method.get && url === Route.models) {
         return reply(200, { object: 'list', data: [{ id: config.model, object: 'model' }] });
       }
-      const page = /^\/api\/sessions(?:\?offset=(\d{1,8}))?$/.exec(url);
-      if (method === Method.get && page) {
-        const offset = Number(page[1] || 0);
-        const items = db.prepare(`SELECT session AS id, substr(prompt,1,48) AS title
+      if (method === Method.get && path.pathname === Route.sessions) {
+        const raw = path.searchParams.get('offset') ?? '0';
+        const q = path.searchParams.get('q')?.trim() ?? '';
+        if (!/^\d{1,8}$/.test(raw) || q.length > 128) return reply(400);
+        const offset = Number(raw);
+        const items = db.prepare(`SELECT session AS id, substr(prompt,1,48) AS title,
+          (SELECT turn FROM session_branches b WHERE b.session=turns.session) AS branch
           FROM turns WHERE seq IN (SELECT min(seq) FROM turns GROUP BY session)
+          AND (?='' OR EXISTS (SELECT 1 FROM turns hit WHERE hit.session=turns.session AND
+            (instr(lower(hit.prompt),lower(?)) OR instr(lower(hit.answer),lower(?)))))
           ORDER BY (SELECT max(seq) FROM turns t WHERE t.session=turns.session) DESC LIMIT ? OFFSET ?`)
-          .all(COWORK_SESSION_PAGE_SIZE, offset);
+          .all(q, q, q, COWORK_SESSION_PAGE_SIZE, offset);
+        for (const item of items) if (item.branch === null) delete item.branch;
         return reply(200, { items, more: items.length === COWORK_SESSION_PAGE_SIZE });
       }
       const id = /^\/api\/sessions\/([a-f0-9-]{36})$/.exec(url)?.[1];
@@ -302,12 +402,16 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         if (active.has(session)) return reply(409);
         const messages = history(session, 20);
         if (input.id !== undefined && !messages.length) return reply(404);
-        if (agent && (!input.id || native(session))) {
-          const run = atomic(db, () => runs.claim({ session: input.id, key, prompt: input.prompt }));
+        const team = input.team ?? [];
+        if (!validTeam(team)) return reply(400);
+        const branch = db.prepare('SELECT 1 FROM session_branches WHERE session=?').get(session);
+        if (agent && (!input.id || native(session) || branch || team.length)) {
+          const run = atomic(db, () => runs.claim({ session: input.id, key, prompt: input.prompt, team }));
           runs.launch(run);
           await follow(run.id, res, signal);
           return;
         }
+        if (team.length) return reply(409);
         lock = session;
         active.add(session);
         if (native(session)) return reply(503);
@@ -342,7 +446,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       res.end();
     } catch (error) {
       if (res.destroyed) return;
-      if (error instanceof Conflict) return reply(409);
+      if (error instanceof Conflict || (error as NodeJS.ErrnoException)?.code === 'EEXIST') return reply(409);
       if (res.headersSent) res.end('{"error":true}\n');
       else reply(error instanceof SyntaxError ? 400 : error instanceof RangeError ? 413 : 502);
     } finally {
@@ -352,6 +456,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   });
   server.on('close', async () => {
     clearInterval(timer);
+    runs.approvals.cancel();
     await pending;
     await runs.drain();
     db.close();

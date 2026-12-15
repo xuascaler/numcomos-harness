@@ -4,6 +4,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { Route } from '../contract';
 import { modelEndpoints, patchSettings, scaleDeployment } from './kubernetes';
 import { platform } from './platform';
+import { vaultKey } from './providers';
 import { owners } from './tenants';
 
 const env = process.env;
@@ -21,7 +22,7 @@ async function connect() {
         database: env.DATABASE_URL ?? '', idleMs: Number(env.IDLE_SECONDS ?? 1800) * 1000,
         webhook: env.ALERT_WEBHOOK_URL,
         settings: env.KUBERNETES_SERVICE_HOST && env.K8S_ADMIN_SETTINGS === 'true'
-          ? { endpoints: modelEndpoints(env.ADMIN_MODEL_ENDPOINTS ?? ''), patch: patchSettings } : undefined,
+          ? { vault: vaultKey(env.PROVIDER_VAULT_KEY), endpoints: modelEndpoints(env.ADMIN_MODEL_ENDPOINTS ?? ''), patch: patchSettings } : undefined,
         scale: env.KUBERNETES_SERVICE_HOST ? scaleDeployment : undefined,
       });
     } catch {

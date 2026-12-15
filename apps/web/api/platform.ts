@@ -222,9 +222,12 @@ export async function platform(options: Options) {
           ...(length ? { 'content-length': length } : req.headers['transfer-encoding'] && { 'transfer-encoding': 'chunked' }),
           ...(typeof key === 'string' && { 'idempotency-key': key }) },
       }, response => {
+        const revision = response.headers['x-office-version'];
+        if (revision) res.setHeader('x-office-version', revision);
         const runId = response.headers['x-run-id'];
         if (runId) res.setHeader('x-run-id', runId);
         res.setHeader('x-lobster-owner', user.id);
+        if (response.headers['content-disposition'] === 'attachment') res.setHeader('content-disposition', 'attachment');
         res.writeHead(response.statusCode ?? 502, {
           'content-type': response.headers['content-type'] ?? 'application/json',
         });
