@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 
-import { Catalog, ChangeState, type Fleet, Ops, Route } from '../contract';
+import { Catalog, ChangeState, type Fleet, Observe, Ops, Route } from '../contract';
 import * as center from './center';
 import { PatchRejected, type Settings } from './kubernetes';
 import { platform } from './platform';
@@ -23,9 +23,10 @@ async function fixture() {
   const tokens = Array.from({ length: 14 }, () => randomUUID());
   const users = tokens.map((token, i) => ({ id: prefix + i, loginHash: hash(token), workerToken: randomUUID() }));
   const actor = users[13].id;
+  let busy = false;
   const worker = createServer((req, res) => {
     const owner = req.headers['x-runtime-owner'];
-    res.end(JSON.stringify({ owner, generation: 'new', busy: false, due: null }));
+    res.end(JSON.stringify({ owner, generation: 'new', busy, due: null }));
   });
   worker.listen(0, '127.0.0.1');
   await once(worker, 'listening');
@@ -38,12 +39,12 @@ async function fixture() {
     instances.push(manager);
     manager.server.listen(0, '127.0.0.1');
     await once(manager.server, 'listening');
-    async function call(index: number, path: string, body?: object) {
+    async function call(index: number, path: string, body?: object, observe = false) {
       const response = await fetch(address(manager.server) + path, {
-        headers: { authorization: 'Bearer ' + tokens[index] }, method: body ? 'POST' : 'GET',
+        headers: { authorization: 'Bearer ' + tokens[index], ...(observe && { [Observe.request]: Observe.enabled }) }, method: body ? 'POST' : 'GET',
         body: body && JSON.stringify(body), signal: AbortSignal.timeout(12000),
       });
-      return { status: response.status, value: await response.json() };
+      return { status: response.status, sample: response.headers.get(Observe.sample), value: await response.json() };
     }
     return { manager, call, admin: (action: string, extra?: object) => call(13, Route.ops,
       { owner: users[0].id, action, ...extra }) };
@@ -59,8 +60,40 @@ async function fixture() {
     await sql`DELETE FROM lobster_runtimes WHERE owner IN ${sql(users.map(u => u.id))}`;
     await sql.end();
   }
-  return { sql, users, actor, start, scale, patch, close };
+  return { sql, users, actor, start, scale, patch, close, busy: (value: boolean) => { busy = value; } };
 }
+
+integration('approval and run polling preserve idle time, a busy worker stays up and sleeping samples do not wake it', async () => {
+  const { sql, users, start, scale, close, busy } = await fixture();
+  const user = users[0];
+  try {
+    const { call, manager } = await start();
+    await sql`UPDATE lobster_runtimes SET last_active=0,generation='new',checked=0 WHERE owner=${user.id}`;
+    const poll = (path: string) => fetch(address(manager.server) + path, {
+      headers: { authorization: 'Bearer ' + users[0].workerToken, [Observe.request]: Observe.enabled },
+    });
+    expect((await poll(Route.runs)).status).toBe(401);
+    for (let i = 0; i < 3; i++) await call(0, Route.approvals);
+    const [idle] = await sql`SELECT last_active FROM lobster_runtimes WHERE owner=${user.id}`;
+    expect(Number(idle.last_active)).toBe(0);
+    busy(true);
+    await manager.tick(user);
+    expect(scale).not.toHaveBeenCalled();
+    busy(false);
+    await sql`UPDATE lobster_runtimes SET last_active=0,checked=0 WHERE owner=${user.id}`;
+    await manager.tick(user);
+    expect(scale).toHaveBeenCalledWith(user.id, 0);
+    const sample = await call(0, Route.approvals);
+    expect(sample.value).toEqual([]);
+    expect(Number(sample.sample)).toBeGreaterThan(0);
+    expect((await call(0, Route.runs, undefined, true)).value).toEqual([]);
+    expect((await call(0, Route.agent, undefined, true)).value.ready).toBe(false);
+    expect(scale).toHaveBeenCalledOnce();
+    const [row] = await sql`SELECT polls,sleeping_polls FROM lobster_runtimes WHERE owner=${user.id}`;
+    expect(Number(row.polls)).toBe(6);
+    expect(Number(row.sleeping_polls)).toBe(3);
+  } finally { await close(); }
+}, 20000);
 
 integration('two controllers share startup slots and leave capacity for warm requests', async () => {
   const { sql, users, start, close, scale } = await fixture();

@@ -43,6 +43,8 @@ docker compose --env-file apps/web/.env -f apps/web/compose.yaml logs -f lobster
 
 ### 会话检索与导出
 
+会话列表按最近活动排序，打开对话先显示最近 20 轮。点击“加载更早消息”向前翻页。导出包括未加载的历史消息，分叉以原会话里的实际轮次为准。
+
 在侧栏输入关键词并按回车，可搜索本人已保存的提问和回答，清空后再次回车恢复完整列表。打开对话后可导出 Markdown，不包含工具日志或文件内容。与参考项目的取舍见[功能对比](../../specs/features/web-runtime/2026-12-15-numcomos-comparison.md)。
 
 ### 多 Agent 协作与分叉
@@ -102,7 +104,19 @@ MCP_ALLOWED_TOOLS=mcp__docs__search,mcp__docs__lookup
 
 ### 定时任务
 
-在服务器面板输入五段 Cron、IANA 时区和任务指令。例如 `0 9 * * 1-5` 配合 `Asia/Shanghai` 表示上海时间工作日上午九点。后端每两秒检查 SQLite，串行执行到期任务。每次运行会启动独立 DSH 会话，可在面板刷新后查看最近结果，或在历史列表查看以前的结果。删除任务保留已产生的会话。运行中的任务不能删除。
+在服务器面板输入五段 Cron、IANA 时区和任务指令。例如 `0 9 * * 1-5` 配合 `Asia/Shanghai` 表示上海时间工作日上午九点。后端每两秒检查 SQLite，按到期先后领取有空位的任务。每次运行会启动独立 DSH 会话，可在面板刷新后查看最近结果，或在历史列表查看以前的结果。删除任务保留已产生的会话。运行中的任务不能删除。
+
+已有任务默认保留写权限和串行互斥。等待审批时仍占用该任务和写入名额。独立的查询或报告分析可勾选“独立只读任务”，此时服务端只允许工作区列举和读取，禁止写入、MCP 和交付文件要求。该选项对定时和手动执行均生效。读取共享工作区仍可能看到其他任务刚写入的内容。
+
+可在后端环境或对应用户的运行时 Secret 设置以下参数，重启后生效。
+
+| 参数 | 默认值 | 作用 |
+| --- | --- | --- |
+| `TASK_CONCURRENCY` | 3 | 一个账号的任务并发数，范围 1–8，包含手动触发。最多一项非只读任务。无空位的到期任务等待后续调度，冲突的手动请求返回 409 |
+| `MODEL_CONCURRENCY` | 4 | 每个运行时共享的模型并发数，范围 1–32。主 Agent、子 Agent、普通对话和网关共享队列。并发大于 1 时子 Agent 最多占用上限减一，余下额度可供主 Agent 汇总 |
+| `MODEL_PROVIDER_ID` | 模型服务来源地址 | 用于区分用量统计，可填稳定的非敏感标识。管理后台分配的供应商会自动写入其 ID |
+
+额度覆盖整轮 DSH 执行，等待工具审批也占用额度。排队时间计入执行期限，取消或超时会移除等待项。在执行中的调用退出后释放额度。不同账号的额度独立，多个账号共用同一外部供应商时应按总预算分别配置。
 
 “预期交付的文本文件路径”可留空，也可以填入工作区相对路径，例如 `reports/daily.md`。请先创建父目录。每次运行会提示模型写入该文件，并核对本轮最后一次同路径写入的快照、字节数和 SHA-256。核验只证明本轮保存过这份文本，内容是否正确仍需业务检查。Office 文件、直接上传和外部 MCP 文件不在此范围内。
 
@@ -113,6 +127,8 @@ MCP_ALLOWED_TOOLS=mcp__docs__search,mcp__docs__lookup
 ### 执行记录与恢复
 
 打开“DSH · 服务器 → 执行记录”查看 Agent 就绪状态、活跃执行数、各次执行的进度、工具名、配置快照及结果。选择具体任务的“执行记录”可按任务筛选。“立即执行”会创建独立的一轮，保留原定时计划。任务面板的“查看结果”指向最近一次成功的会话，失败不会清除上次成功的结果。
+
+刷新当前标签页并重新登录后，工作台会用本次提交编号查询服务器。已受理的 DSH 对话继续读取原执行的事件或已保存的结果，无需再次派发。找不到提交时请先检查执行记录，页面不会自动重发。标签页的 sessionStorage 仅保留账号与数据库范围标识、随机提交编号，成功结束、退出或切换账号时清理。关闭标签页或禁止浏览器存储后，可从执行记录找回。
 
 关闭浏览器不会取消 DSH 执行。短时断流会自动按事件游标恢复，重新登录后可在执行记录里查看进度。需要终止时点击“停止”。取消请求被接收后仍需等待 DSH 确认，已产生的外部副作用不会自动撤销。
 
@@ -129,7 +145,7 @@ Agent 经 workspace_write 写出的文本会按执行保存版本、字节数和
 
 ### 从早期 Web 版本升级
 
-先停止旧实例并备份整个 /data，再用新镜像挂载同一卷。首次启动会创建缺失的任务表并追加交付和审批字段。历史执行默认为未配置交付要求，拒绝和超时不追溯计数。旧任务只导入可验证的最近结果，旧版运行中的任务进入待核对，未记录的历史无法补回。保持单副本和单写入者。回滚前停止新实例，核对已派发的任务再恢复一致的备份，避免旧调度器重放已执行的操作。
+先停止旧实例并备份整个 /data，再用新镜像挂载同一卷。升级后首次启动会在事务内回填会话标题、最近活动序号和搜索索引。数据量大时请预留磁盘空间和启动时间。支持 FTS5 时先按单字和相邻双字筛选，再按原文子串核验。使用 Web 后端写入会话，索引触发器依赖服务注册的 SQLite 函数。首次启动会创建缺失的任务表并追加交付和审批字段。历史执行默认为未配置交付要求，拒绝和超时不追溯计数。旧任务只导入可验证的最近结果，旧版运行中的任务进入待核对，未记录的历史无法补回。保持单副本和单写入者。回滚前停止新实例，核对已派发的任务再恢复一致的备份，避免旧调度器重放已执行的操作。
 
 ## 本地开发
 
@@ -175,7 +191,9 @@ kubectl -n lobster port-forward service/lobster-web 8080:80
 
 | 方法和路径 | 用途 |
 | --- | --- |
-| GET /api/sessions?offset=0 | 按最近活动分页 |
+| GET /api/sessions | 可选 q 搜索，按最近活动分页。下一页传 before=上次返回的 next，兼容 offset |
+| GET /api/sessions/{id}?page=1 | 返回最近 20 轮 messages、此前轮数 skipped 和下一页游标 next。向前翻页用 before 指定游标 |
+| GET /api/submissions | 使用 Idempotency-Key 请求头查询本账号的 DSH 对话，返回原执行 id、session、status、prompt 和最近历史。记录不存在或已删除时返回 404 |
 | GET 或 DELETE /api/sessions/{id} | 读取或删除一段对话 |
 | POST /api/chat | JSON 提交 prompt、可选 id 和 team 数组（analyst、planner、reviewer，不重复）。逐行返回 JSON，specialist 为角色进度的 JSON 字符串，text 为正文增量，最后返回 id |
 | GET、POST /api/extensions | 查看目录或提交 kind、name、revision、action，个人技能安装还需 version 和 content |
@@ -188,7 +206,7 @@ kubectl -n lobster port-forward service/lobster-web 8080:80
 | POST /api/office | name 和 revision 作为查询参数，正文为二进制。revision 留空仅允许新建，版本冲突返回 409 |
 | GET /api/files | 列表，附带 ?name=文件名 时读取内容 |
 | POST 或 DELETE /api/files | 传入 name 和写入时的 content |
-| GET、POST 或 DELETE /api/tasks | 列表、创建或删除。创建传入 prompt、schedule、zone，可选 expectedFile，删除传入 id |
+| GET、POST 或 DELETE /api/tasks | 列表、创建或删除。创建传入 prompt、schedule、zone，可选 expectedFile 或 readOnly=true，删除传入 id |
 | GET /api/runs 或 /api/tasks/{id}/runs | 按执行编号倒序，每页 30 条，下一页传入上页最后一条的 cursor |
 | POST /api/tasks/{id}/runs | 立即执行，必须传 Idempotency-Key 请求头，返回执行 id |
 | GET /api/runs/{id}/events?after=0 | 返回执行状态、交付状态 delivery、审批拒绝次数 denied、超时次数 timeouts、会话和最多 100 个事件。下次传入最后收到的 seq |

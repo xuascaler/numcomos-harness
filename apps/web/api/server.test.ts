@@ -265,6 +265,28 @@ test('extension changes require authentication and an idle runtime', async () =>
   } finally { mock.finish(); }
 });
 
+test('receipt lookup is authenticated, scoped to the chat key and never dispatches a second turn', async () => {
+  const mock = await withAgent();
+  const lookup = (key: string) => fetch(base + Route.submissions, { headers: { ...headers, 'Idempotency-Key': key } });
+  try {
+    expect((await fetch(base + Route.submissions)).status).toBe(401);
+    expect((await lookup('missing')).status).toBe(404);
+    const stream = await mock.start();
+    const runId = stream.headers.get('X-Run-Id');
+    await stream.body?.cancel();
+    const active = await (await lookup('chat-key')).json();
+    expect(active).toMatchObject({ id: runId, status: State.running, prompt: 'hi', history: { messages: [] } });
+    expect((await lookup('wrong')).status).toBe(404);
+    mock.finish();
+    await expect.poll(async () => (await (await lookup('chat-key')).json()).status).toBe(State.done);
+    const page = await get(Route.sessions + '/' + active.session + '?page=1');
+    expect(page.messages).toHaveLength(2);
+    expect(mock.calls()).toBe(1);
+    await fetch(base + Route.sessions + '/' + active.session, { method: 'DELETE', headers });
+    expect((await lookup('chat-key')).status).toBe(404);
+  } finally { mock.finish(); }
+});
+
 test('disconnect leaves the agent running and the same key replays without redispatch', async () => {
   const mock = await withAgent();
   try {

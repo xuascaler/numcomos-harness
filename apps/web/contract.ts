@@ -7,12 +7,16 @@ export const Ops = {
   pause: 'pause', resume: 'resume', sleep: 'sleep', wake: 'wake', restart: 'restart', model: 'model',
   sso: 'sso', login: 'login', logout: 'logout',
 } as const;
+export const ModelRole = { main: 'main', specialist: 'specialist', gateway: 'gateway' } as const;
+export type ModelRole = typeof ModelRole[keyof typeof ModelRole];
 export const Delivery = {
   unconfigured: 'unconfigured', pending: 'pending', delivered: 'delivered', missing: 'missing', review: 'review',
 } as const;
 export type Delivery = typeof Delivery[keyof typeof Delivery];
 export type DeliverySummary = { delivery: Delivery; denied: number; timeouts: number };
 export type Metrics = {
+  queue?: { limit: number; active: number; queued: number };
+  providers?: { provider: string; admitted: number; cancelled: number; wait: number; input: number; output: number }[];
   delivered?: number; missing?: number; denied?: number; timeouts?: number;
   model: string; models: string[]; mcp: number; tasks: number; running: number; review: number;
   done: number; failed: number; cancelled: number; memory: number | null; memoryLimit: number | null;
@@ -31,7 +35,7 @@ export type ConfigIntent = {
 export type Fleet = {
   providers: ModelProvider[]; vault: boolean;
   scalable: boolean; configurable: boolean; endpoints: string[]; webhook: boolean;
-  runtimes: { change?: ConfigIntent | null; waking?: boolean; provider_id: string | null; provider_revision: number | null; owner: string; enabled: boolean; label: string | null; online: boolean; sleeping: boolean;
+  runtimes: { polls?: string; sleeping_polls?: string; change?: ConfigIntent | null; waking?: boolean; provider_id: string | null; provider_revision: number | null; owner: string; enabled: boolean; label: string | null; online: boolean; sleeping: boolean;
     paused: boolean; checked: string; next_due: string | null; selected: string | null; endpoint: string | null; cpu_limit: number | null; memory_limit: number | null; metrics: Metrics | null }[];
   audit: { actor: string; action: string; target: string; at: string }[];
 };
@@ -61,8 +65,9 @@ export const Decision = { allow: 'allow', deny: 'deny', timeout: 'timeout', canc
 export type Decision = typeof Decision[keyof typeof Decision];
 export type Approval = { id: string; runId: string; session: string; scheduled: boolean; prompt: string;
   tool: string; args: unknown; expires: number };
+export const Observe = { request: 'x-lobster-observe', enabled: '1', sample: 'x-lobster-sampled-at' } as const;
 export const Route = {
-  approvals: '/api/approvals', fork: '/api/sessions/fork',
+  submissions: '/api/submissions', approvals: '/api/approvals', fork: '/api/sessions/fork',
   extensions: '/api/extensions', skillPreview: '/api/extensions/preview',
   office: '/api/office',
   folder: '/api/folder', transfer: '/api/transfer',
@@ -97,10 +102,12 @@ export type Run = DeliverySummary & {
 export type RunEvent = { seq: number; at: number; kind: string; text: string };
 export const isActive = (status: Task['status']) => status === State.running || status === State.cancelling;
 export type Task = {
-  delivery: Delivery | null; denied: number; timeouts: number; expectedFile: string | null;
+  readOnly: number; delivery: Delivery | null; denied: number; timeouts: number; expectedFile: string | null;
   id: string; schedule: string; zone: string; prompt: string; due: number;
   status: typeof State[keyof typeof State]; result: string | null };
 export const Role = { user: 'user', assistant: 'assistant' } as const;
 export type Message = { role: typeof Role[keyof typeof Role]; content: string };
+export type SessionPage = { messages: Message[]; next: number | null; skipped: number };
+export type Submission = { id: string; session: string; status: Run['status']; prompt: string; history: SessionPage };
 export type Session = { id: string; title: string; branch?: number };
 export type Frame = { specialist: string } | { text: string } | { id: string } | { error: true };

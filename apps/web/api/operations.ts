@@ -17,6 +17,7 @@ export async function provision(tx: postgres.TransactionSql) {
     ciphertext text NOT NULL, revision integer NOT NULL DEFAULT 1)`;
   await tx`ALTER TABLE lobster_runtimes ADD COLUMN IF NOT EXISTS provider_id text REFERENCES lobster_providers(id),
     ADD COLUMN IF NOT EXISTS provider_revision integer,
+    ADD COLUMN IF NOT EXISTS polls bigint NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS sleeping_polls bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS alert_state text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS alerted bigint NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS alert_retry bigint NOT NULL DEFAULT 0,
@@ -38,7 +39,7 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
   if (req.method === 'GET') {
     const ids = options.users.map(u => u.id);
     const runtimes = await sql`SELECT r.owner,enabled,label,coalesce(enabled AND seen>now()-interval '2 minutes',false) AS online,
-      sleeping,waking,paused,checked,next_due,selected,provider_id,provider_revision,endpoint,cpu_limit,memory_limit,metrics,
+      sleeping,waking,polls,sleeping_polls,paused,checked,next_due,selected,provider_id,provider_revision,endpoint,cpu_limit,memory_limit,metrics,
       c.intent || jsonb_build_object('operationId',c.id,'state',${visibleState(sql)}) AS change
       FROM lobster_accounts JOIN lobster_runtimes r USING(owner) LEFT JOIN lobster_changes c ON c.id=r.change_id
       WHERE r.owner IN ${sql(ids)} ORDER BY r.owner`;

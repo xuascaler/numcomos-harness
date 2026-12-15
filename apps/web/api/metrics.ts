@@ -11,7 +11,7 @@ function quantity(value?: string) {
   return value && /^\d+$/.test(value) ? Number(value) : null;
 }
 
-export function sampler(db: DatabaseSync, root: string) {
+export function sampler(db: DatabaseSync, root: string, queue?: () => Metrics['queue']) {
   const prices: Record<string, { input: number; output: number }> = JSON.parse(process.env.MODEL_PRICING || '{}');
   if (!prices || typeof prices !== 'object' || Object.values(prices).some(rate =>
     !rate || ![rate.input, rate.output].every(n => Number.isFinite(n) && n >= 0))) throw new Error('Invalid MODEL_PRICING');
@@ -43,6 +43,15 @@ export function sampler(db: DatabaseSync, root: string) {
     const pending = (state: string) => Number(db.prepare('SELECT count(*) AS n FROM task_runs WHERE status=?')
       .get(state)?.n);
     cached = {
+      queue: queue?.(),
+      providers: db.prepare(`WITH slots AS (
+          SELECT provider,sum(1-cancelled) AS admitted,sum(cancelled) AS cancelled,sum(wait) AS wait
+          FROM model_slots WHERE at>=? GROUP BY provider
+        ), usage AS (
+          SELECT provider,sum(input) AS input,sum(output) AS output FROM model_usage WHERE at>=? GROUP BY provider
+        ) SELECT provider,coalesce(admitted,0) AS admitted,coalesce(cancelled,0) AS cancelled,
+          coalesce(wait,0) AS wait,coalesce(input,0) AS input,coalesce(output,0) AS output
+          FROM slots FULL JOIN usage USING(provider)`).all(since, since) as Metrics['providers'],
       model, models, mcp, storage, capacity, cpu, cpuLimit: quota && period ? quota / period : null,
       memory: quantity(cgroup('memory.current')), memoryLimit: quantity(cgroup('memory.max')),
       tasks: Number(db.prepare('SELECT count(*) AS n FROM tasks').get()?.n),

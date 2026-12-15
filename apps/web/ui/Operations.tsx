@@ -4,8 +4,11 @@ import { ChangeState, type Fleet, Ops, Route } from '../contract';
 import { DeliveryStatus } from './DeliveryStatus';
 import { operationId } from './operationId';
 import { Providers } from './Providers';
+import { useVisibleRevision } from './visibility';
 
 const en = {
+  queue: 'Model slots', queued: 'Queued', polls: 'Polls / while asleep', source: 'Provider', admitted: 'Turns admitted',
+  withdrawn: 'Cancelled in queue', wait: 'Total wait (ms)',
   configIntent: 'Configuration requested', configRejected: 'Change rejected', applying: 'Applying configuration',
   confirmApplied: 'Confirm applied', confirmNotApplied: 'Confirm not applied', waking: 'Starting',
   reconcile: 'Verify the lobster-change label and actual settings in Kubernetes before confirming. Wake is blocked.',
@@ -34,6 +37,8 @@ const en = {
   revoke: 'Revoke credentials', install: 'Install', remove: 'Uninstall', publish: 'Publish', retire: 'Withdraw',
 };
 const zh: typeof en = {
+  queue: '模型并发', queued: '排队中', polls: '观察请求 / 休眠期间', source: '供应商', admitted: '获准轮次',
+  withdrawn: '排队取消', wait: '总等待毫秒',
   configIntent: '已登记配置变更', configRejected: '配置变更被拒绝', applying: '配置下发中',
   confirmApplied: '确认已生效', confirmNotApplied: '确认未生效', waking: '正在唤醒',
   reconcile: '唤醒已暂停。请核对 Kubernetes 的 lobster-change 标签及实际配置，确认结果后再操作。',
@@ -76,8 +81,9 @@ export function Operations({ request }: Props) {
   const [busy, wait] = useState(false);
   const [message, notify] = useState('');
   const [revision, refresh] = useState(0);
+  const visible = useVisibleRevision();
   useEffect(() => {
-    if (busy) return;
+    if (busy || !visible) return;
     const controller = new AbortController();
     let loading = false;
     const load = async () => {
@@ -93,7 +99,7 @@ export function Operations({ request }: Props) {
     void load();
     const timer = setInterval(load, 15000);
     return () => { clearInterval(timer); controller.abort(); };
-  }, [request, busy, revision]);
+  }, [request, busy, revision, visible]);
   async function apply(owner: string, action: typeof Ops[keyof typeof Ops], model?: string, settings?: object) {
     if (!confirm(owner + ' · ' + t(action) + (model ? ' · ' + model : '') + '\n' + t('confirm'))) return;
     wait(true);
@@ -144,6 +150,7 @@ export function Operations({ request }: Props) {
             {warning && <em> · {t('warning')}</em>}
           </summary>
           <small>{t(r.online ? 'yes' : 'no')} · {t('sampled')} {date(r.checked)} · {t('due')} {date(r.next_due)}</small>
+          <small> · {t('polls')} {r.polls ?? 0} / {r.sleeping_polls ?? 0}</small>
           {r.change && <div>
             <b>{t(r.change.action)}</b> · <code>{r.change.operationId}</code>
             {r.change.endpoint && <div>{r.change.endpoint} {r.change.provider && ' · ' + r.change.provider + ' v' + r.change.revision}</div>}
@@ -200,6 +207,7 @@ export function Operations({ request }: Props) {
               <span>CPU {m.cpu?.toFixed(2) ?? '—'} / {m.cpuLimit ?? '—'}</span>
               <span>{t('memory')} {bytes(m.memory)} / {bytes(m.memoryLimit)}</span>
               <span>{t('disk')} {bytes(m.storage)} / {bytes(m.capacity)}</span>
+              {m.queue && <span>{t('queue')} {m.queue.active}/{m.queue.limit} · {t('queued')} {m.queue.queued}</span>}
               <span>MCP {m.mcp} · {t('scheduled')} {m.tasks} · {t('running')} {m.running}</span>
             </div>
             {r.enabled && !r.change && !r.waking && <form key={r.selected ?? ''} onSubmit={e => {
@@ -227,6 +235,13 @@ export function Operations({ request }: Props) {
     </>}
     {data && tab === Tab.usage && <>
       <small>{t('policy')}</small>
+      <table><thead><tr>{(['user','source','admitted','withdrawn','wait','input','output'] as const).map(k => <th key={k}>{t(k)}</th>)}</tr></thead>
+        <tbody>{recent.flatMap(r => (r.metrics?.providers ?? []).map(item =>
+          <tr key={r.owner + '/' + item.provider}><td>{r.owner}</td>
+            <td>{data.providers.find(p => p.id === item.provider)?.name || item.provider || '—'}</td>
+            <td>{item.admitted}</td><td>{item.cancelled}</td><td>{item.wait}</td>
+            <td>{item.input}</td><td>{item.output}</td></tr>))}</tbody>
+      </table>
       <table><thead><tr>{(['user','id','calls','input','output','cost'] as const).map(k => <th key={k}>{t(k)}</th>)}</tr></thead>
         <tbody>{recent.flatMap(r => (r.metrics?.usage ?? []).map(item =>
           <tr key={r.owner + '/' + item.model}><td>{r.owner}</td><td>{item.model}</td><td>{item.calls}</td>

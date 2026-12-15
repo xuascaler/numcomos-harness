@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { Decision, Delivery, Failure, isActive, Progress, type Run, type RunEvent, type Specialist, State } from '../contract';
+import { Decision, Delivery, Failure, isActive, ModelRole, Progress, type Run, type RunEvent, type Specialist, State } from '../contract';
 import { type Agent, TurnCancelled, TurnFailed } from './agent';
 import { approvalQueue, consult, transcript } from './collaboration';
+import { concurrency, workerQueue } from './modelQueue';
 import { Tool } from './workspace';
 
 export class Conflict extends Error {}
@@ -24,7 +25,7 @@ type Runtime = Pick<Agent, 'create' | 'run' | 'ready' | 'cancel' | 'snapshot'> &
 type Entry = Run & { dispatched: number; answer: string | null };
 type Input = { team?: Specialist[]; prompt: string; taskId?: string; session?: string; key?: string; scheduledAt?: number };
 
-export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: string) {
+export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: string, provider = '') {
   db.exec(`
     CREATE TABLE IF NOT EXISTS session_branches(session TEXT PRIMARY KEY, parent TEXT NOT NULL, turn INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS model_usage (
@@ -61,10 +62,15 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     if (!db.prepare('PRAGMA table_info(tasks)').all().some(row => row.name === 'expectedFile')) {
       db.exec('ALTER TABLE tasks ADD COLUMN expectedFile TEXT');
     }
+    if (!db.prepare('PRAGMA table_info(tasks)').all().some(row => row.name === 'readOnly')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN readOnly INTEGER NOT NULL DEFAULT 0');
+    }
     if (!columns.includes('delivery')) db.exec(`ALTER TABLE task_runs ADD COLUMN delivery TEXT NOT NULL DEFAULT '${Delivery.unconfigured}'`);
     if (!columns.includes('denied')) db.exec('ALTER TABLE task_runs ADD COLUMN denied INTEGER NOT NULL DEFAULT 0');
     if (!columns.includes('timeouts')) db.exec('ALTER TABLE task_runs ADD COLUMN timeouts INTEGER NOT NULL DEFAULT 0');
   });
+  const quota = workerQueue(db, provider);
+  const taskLimit = concurrency(process.env.TASK_CONCURRENCY, 3, 8);
   const jobs = new Map<string, Promise<void>>();
   const controllers = new Map<string, AbortController>();
   const get = (id: string) => db.prepare('SELECT * FROM task_runs WHERE id=?').get(id) as Entry | undefined;
@@ -84,6 +90,13 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     'SELECT 1 FROM task_runs WHERE session=? AND status IN (?,?,?)'
   ).get(session, State.running, State.cancelling, State.review);
 
+  function capacity() {
+    const slots = db.prepare(`SELECT count(*) AS total,
+      count(*) FILTER (WHERE coalesce(json_extract(snapshot,'$.readOnly'),0)=0) AS writers
+      FROM task_runs WHERE taskId IS NOT NULL AND status IN (?,?)`).get(State.running, State.cancelling)!;
+    return { available: Math.min(taskLimit - Number(slots.total), 8 - jobs.size), writer: !slots.writers };
+  }
+
   // Called inside the same transaction as the schedule advance.
   function claim(input: Input) {
     const { prompt, taskId, scheduledAt, key } = input;
@@ -100,9 +113,14 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     if ((agent && !agent.ready()) || blocked(session) || jobs.size >= 8) throw new Conflict();
     const task = taskId ? db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) : undefined;
     if (taskId && (!task || isActive(task.status as Run['status']) || task.status === State.review)) throw new Conflict();
+    if (task) {
+      const next = capacity();
+      if (next.available <= 0 || (!task.readOnly && !next.writer)) throw new Conflict();
+    }
     const id = randomUUID();
     const snapshot = JSON.stringify({ model, ...agent?.snapshot, team: input.team?.length ? input.team : undefined,
-      auto: policy(scheduledAt), schedule: task?.schedule, zone: task?.zone, expectedFile: task?.expectedFile ?? undefined });
+      auto: task?.readOnly ? undefined : policy(scheduledAt), schedule: task?.schedule, zone: task?.zone, expectedFile: task?.expectedFile ?? undefined,
+      readOnly: task?.readOnly ? true : undefined });
     db.prepare(`INSERT INTO task_runs(id,taskId,session,requestId,prompt,snapshot,scheduledAt,started,status,dedup,delivery)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id, taskId ?? null, session, randomUUID(), prompt, snapshot,
       scheduledAt ?? null, Date.now(), State.running, dedup ?? null, task?.expectedFile ? Delivery.pending : Delivery.unconfigured);
@@ -145,6 +163,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
   async function execute(run: Entry, controller: AbortController) {
     const { id, session, prompt, requestId } = run;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+    let release: (() => void) | undefined;
     let answer = '', buffer = '', flushed = Date.now();
     const flush = () => {
       if (buffer) event(id, Progress.text, buffer);
@@ -166,7 +185,8 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
       });
       const snapshot = JSON.parse(run.snapshot);
       const meter = (input: number, output: number) => {
-        db.prepare('INSERT INTO model_usage VALUES(?,?,?,?,?)').run(id, Date.now(), snapshot.model, input, output);
+        db.prepare('INSERT INTO model_usage(runId,at,model,input,output,provider) VALUES(?,?,?,?,?,?)')
+          .run(id, Date.now(), snapshot.model, input, output, quota.provider);
       };
       const team: Specialist[] = snapshot.team ?? [];
       const branch = !existing && db.prepare('SELECT 1 FROM turns WHERE session=? LIMIT 1').get(session);
@@ -175,11 +195,12 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
       if (team.length) {
         dispatch();
         consulting.add(id);
-        try {
-          notes = await consult(agent, team, prior + prompt, signal, snapshot.model, meter, (role, status, text) =>
-            event(id, Progress.specialist, JSON.stringify({ role, status, text })));
-        } finally { if (!controller.signal.aborted) consulting.delete(id); }
+        notes = await consult(agent, team, prior + prompt, signal, snapshot.model, meter, (role, status, text) =>
+          event(id, Progress.specialist, JSON.stringify({ role, status, text })), quota.acquire);
       }
+      release = await quota.acquire(ModelRole.main, signal);
+      signal.throwIfAborted();
+      consulting.delete(id);
       const required = snapshot.expectedFile ? `\nRequired output: write the result to workspace file "${snapshot.expectedFile}" using ${Tool.write}.` : '';
       const question = branch || notes ? (branch ? prior : '') + notes + '\nCurrent user request:\n' + prompt : prompt;
       const stream = agent.run(native, question + required, signal, requestId, team.length ? () => {
@@ -197,9 +218,11 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
           });
         }, instructions, snapshot.model, meter, async (tool, args) => {
           if (signal.aborted || get(id)?.status !== State.running) return false;
-          if (tool === Tool.read || tool === Tool.list || (run.taskId && run.scheduledAt !== null && auto.has(tool))) return true;
+          if (tool === Tool.read || tool === Tool.list) return true;
+          if (snapshot.readOnly) return false;
+          if (run.taskId && run.scheduledAt !== null && auto.has(tool)) return true;
           return approvals.ask(run, signal, tool, args);
-        });
+        }, !!snapshot.readOnly);
       for await (const text of stream) {
         signal.throwIfAborted();
         answer += text;
@@ -227,7 +250,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
         flush();
         finish(current, cancelled ? State.cancelled : certain ? State.failed : State.review, cancelled ? null : reason);
       });
-    }
+    } finally { release?.(); }
   }
 
   function launch(run: Entry) {
@@ -259,9 +282,9 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
         if (row.dispatched) finish(row, State.review, Failure.restart);
         else if (row.status === State.cancelling) finish(row, State.cancelled);
         else {
-          const { team, schedule, zone, expectedFile } = JSON.parse(row.snapshot);
+          const { team, schedule, zone, expectedFile, readOnly } = JSON.parse(row.snapshot);
           if (row.snapshot !== JSON.stringify({ model, ...agent?.snapshot, team,
-            auto: policy(row.scheduledAt), schedule, zone, expectedFile })) {
+            auto: readOnly ? undefined : policy(row.scheduledAt), schedule, zone, expectedFile, readOnly })) {
             finish(row, State.review, Failure.restart);
           }
         }
@@ -328,7 +351,7 @@ export function createRuns(db: DatabaseSync, agent: Runtime | undefined, model: 
     });
   }
 
-  return { approvals, selectModel: (id: string) => { model = id; }, claim, launch, recover, resume, blocked, cancel, acknowledge, page, events, get, erase,
+  return { quota, capacity, approvals, selectModel: (id: string) => { model = id; }, claim, launch, recover, resume, blocked, cancel, acknowledge, page, events, get, erase,
     wait: (id: string) => jobs.get(id), drain: () => Promise.all([...jobs.values()]) };
 }
 export type Runs = ReturnType<typeof createRuns>;

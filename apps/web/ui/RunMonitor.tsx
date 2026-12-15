@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Action, isActive, Progress, Route, type Run, type RunEvent, State } from '../contract';
 import { CollaborationEvent } from './Collaboration';
 import { DeliveryStatus } from './DeliveryStatus';
+import { observeHeaders, sampleTime, useVisibleRevision } from './visibility';
 
 const en = {
-  title: 'Run history', older: 'Older', latest: 'Latest', all: 'All runs', cancel: 'Stop',
+  sleeping: 'Asleep · Last sample', wake: 'Wake and refresh', title: 'Run history', older: 'Older', latest: 'Latest', all: 'All runs', cancel: 'Stop',
   done: 'Completed', failed: 'Failed', running: 'Running', waiting: 'Waiting',
   cancelled: 'Cancelled', cancelling: 'Stopping', archived: 'Reviewed', review: 'Review required',
   failedLoad: 'Could not refresh runs', result: 'Open chat', removed: 'Result deleted',
@@ -18,7 +19,7 @@ const en = {
   scheduled: 'Scheduled', manual: 'Manual', chat: 'Chat', active: 'Active', ready: 'Ready', offline: 'Unavailable',
 };
 const zh: typeof en = {
-  title: '执行记录', older: '更早记录', latest: '最新记录', all: '全部执行', cancel: '停止',
+  sleeping: '已休眠 · 上次采样', wake: '唤醒并刷新', title: '执行记录', older: '更早记录', latest: '最新记录', all: '全部执行', cancel: '停止',
   done: '已完成', failed: '失败', running: '运行中', waiting: '等待中',
   cancelled: '已取消', cancelling: '正在停止', archived: '已核对', review: '待核对',
   failedLoad: '刷新执行记录失败', result: '打开会话', removed: '结果已删除',
@@ -38,18 +39,26 @@ export const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array
 function Timeline({ run, request }: { run: Run; request: Request }) {
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [failed, fail] = useState(false);
+  const visible = useVisibleRevision();
+  const cursor = useRef<number | undefined>(undefined);
   useEffect(() => {
-    let after = 0, stopped = false;
+    if (!visible) return;
+    let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
-    setEvents([]);
     async function poll() {
       try {
-        const data = await (await request(Route.runs + '/' + run.id + '/events?after=' + after)).json();
+        const response = await request(Route.runs + '/' + run.id + '/events?after=' + (cursor.current ?? 0),
+          cursor.current === undefined ? {} : { headers: observeHeaders });
+        if (sampleTime(response) !== undefined) {
+          if (!stopped && isActive(run.status)) timer = setTimeout(poll, 3000);
+          return;
+        }
+        const data = await response.json();
         if (stopped) return;
         const items: RunEvent[] = data.events;
         fail(false);
         if (items.length) {
-          after = items[items.length - 1].seq;
+          cursor.current = items[items.length - 1].seq;
           setEvents(previous => previous.concat(items));
         }
         if (items.length === 100 || isActive(data.status)) timer = setTimeout(poll, items.length === 100 ? 0 : 1000);
@@ -59,7 +68,7 @@ function Timeline({ run, request }: { run: Run; request: Request }) {
     }
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [request, run.id]);
+  }, [request, run.id, run.status, visible]);
   const proof = events.find(e => e.kind === Progress.delivery);
   const verified = proof && JSON.parse(proof.text).fileId;
   return <div className="timeline">
@@ -102,25 +111,38 @@ export function RunMonitor({ request, view, taskId, clear, changed, onTaskActivi
   const [selected, select] = useState<string>();
   const [failed, fail] = useState(false);
   const [revision, reload] = useState(0);
+  const visible = useVisibleRevision();
+  const lastPage = useRef<string | undefined>(undefined);
+  const [sample, setSample] = useState<number>();
   const [health, monitor] = useState<{ ready: boolean; active: number }>();
   useEffect(() => {
+    if (!visible) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const path = taskId ? Route.tasks + '/' + taskId + '/runs' : Route.runs;
     async function poll() {
+      let interval = 2000;
       try {
-        const data = await (await request(path + (cursor ? '?cursor=' + cursor : ''))).json();
-        const info = await (await request(Route.agent)).json();
+        const page = path + (cursor ? '?cursor=' + cursor : '');
+        const response = await request(page, lastPage.current === page ? { headers: observeHeaders } : {});
+        const data = await response.json();
         if (stopped) return;
-        setItems(data);
+        lastPage.current = page;
+        const status = await request(Route.agent, { headers: observeHeaders });
+        const info = await status.json();
+        if (stopped) return;
+        const time = sampleTime(status) ?? sampleTime(response);
+        if (time !== undefined) interval = 15000;
+        setSample(time);
+        if (time === undefined) setItems(data);
         monitor(info);
         fail(false);
       } catch { if (!stopped) fail(true); }
-      if (!stopped) timer = setTimeout(poll, 2000);
+      if (!stopped) timer = setTimeout(poll, interval);
     }
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [cursor, taskId, request, revision]);
+  }, [cursor, taskId, request, revision, visible]);
 
   async function act(run: Run) {
     const review = run.status === State.review;
@@ -134,6 +156,8 @@ export function RunMonitor({ request, view, taskId, clear, changed, onTaskActivi
 
   return <div className="runs">
     <h3>{runLabel('title')}</h3>
+    {sample !== undefined && <div><small>{runLabel('sleeping')} {sample ? new Date(sample).toLocaleString() : '—'}</small>
+      <button onClick={() => { lastPage.current = undefined; reload(n => n + 1); }}>{runLabel('wake')}</button></div>}
     {health && <small>DSH · {runLabel(health.ready ? 'ready' : 'offline')} · {runLabel('active')} {health.active}</small>}
     {taskId && <button onClick={clear}>{runLabel('all')}</button>}
     {cursor && <button onClick={() => setCursor(undefined)}>{runLabel('latest')}</button>}

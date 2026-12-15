@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { type Approval, Decision, type Run, Specialist, State } from '../contract';
+import { type Approval, Decision, ModelRole, type Run, Specialist, State } from '../contract';
 import type { Agent } from './agent';
+import type { Acquire } from './modelQueue';
 import { Tool } from './workspace';
 
 export type ToolReceipt = {
@@ -93,11 +94,13 @@ const roles = {
 type TeamRuntime = Pick<Agent, 'run' | 'create'> & Partial<Pick<Agent, 'remove'>>;
 export async function consult(agent: TeamRuntime, team: Specialist[], prompt: string, signal: AbortSignal,
   model: string, meter: (input: number, output: number) => void,
-  report: (role: Specialist, status: string, answer?: string) => void) {
+  report: (role: Specialist, status: string, answer?: string) => void, acquire?: Acquire) {
   const notes = await Promise.all(team.map(async role => {
     let child: string | undefined;
-    report(role, State.running);
+    let release: (() => void) | undefined;
     try {
+      if (acquire) release = await acquire(ModelRole.specialist, signal);
+      report(role, State.running);
       signal.throwIfAborted();
       child = await agent.create();
       signal.throwIfAborted();
@@ -117,6 +120,7 @@ export async function consult(agent: TeamRuntime, team: Specialist[], prompt: st
       report(role, signal.aborted ? State.cancelled : State.failed);
       return { role, unavailable: true };
     } finally {
+      release?.();
       if (child) await agent.remove?.(child).catch(() => console.warn('[Team] Could not remove temporary session'));
     }
   }));

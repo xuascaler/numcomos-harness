@@ -7,14 +7,14 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { readOpenAIChatStreamEvent, splitSseEvents } from '../../../src/main/libs/sse';
-import { COWORK_SESSION_PAGE_SIZE } from '../../../src/shared/cowork/constants';
-import { Action, type Frame, isActive, type Message, Progress, Role, Route, State, transferLimit } from '../contract';
+import { Action, type Frame, isActive, ModelRole, Progress, Role, Route, State, transferLimit } from '../contract';
 import type { Agent } from './agent';
 import { validTeam } from './collaboration';
 import { previewSkill } from './extensions';
 import { sampler } from './metrics';
 import { officeBytes } from './office';
 import { atomic, Conflict, createRuns } from './runs';
+import { sessions } from './sessions';
 import { createTasks } from './tasks';
 
 type Config = { database: string; token: string; model: string; endpoint: string; key: string; owner?: string };
@@ -80,11 +80,13 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
     CREATE INDEX IF NOT EXISTS session_turns ON turns(session,seq);
     CREATE TABLE IF NOT EXISTS native_sessions (session TEXT PRIMARY KEY, native TEXT NOT NULL);
   `);
+  const history = sessions(db);
   const active = new Set<string>();
   const native = (id: string) => db.prepare('SELECT native FROM native_sessions WHERE session=?').get(id)?.native;
-  const runs = createRuns(db, agent, config.model);
+  const provider = process.env.MODEL_PROVIDER_ID || new URL(config.endpoint).origin;
+  const runs = createRuns(db, agent, config.model, provider);
   const tasks = createTasks(db, runs);
-  const sample = sampler(db, agent?.files.root ?? '.');
+  const sample = sampler(db, agent?.files.root ?? '.', runs.quota.status);
   const defaultModel = config.model;
   let paused = false;
   let restarting = false;
@@ -94,21 +96,13 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
     runs.resume();
   }
   if (agent && !config.owner) recover();
-  let pending: Promise<void> | undefined;
   const generation = randomUUID();
   const tick = () => {
-    if (!pending && agent?.ready()) pending = tasks.tick().catch(() => {
-      console.error('[Web] Scheduler failed');
-    }).finally(() => { pending = undefined; });
+    if (agent?.ready()) void tasks.tick().catch(() => console.error('[Web] Scheduler failed'));
   };
   const timer = agent && !config.owner ? setInterval(tick, 2000) : undefined;
-  const history = (id: string, limit = -1): Message[] =>
-    db.prepare('SELECT prompt,answer FROM turns WHERE session=? ORDER BY seq DESC LIMIT ?')
-      .all(id, limit).reverse().flatMap(row => [
-        { role: Role.user, content: String(row.prompt) },
-        { role: Role.assistant, content: String(row.answer) },
-      ]);
   let busy = 0;
+
   async function follow(id: string, res: ServerResponse, signal: AbortSignal) {
     res.setHeader('Content-Type', 'application/x-ndjson');
     res.setHeader('X-Run-Id', id);
@@ -145,6 +139,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(180000)]);
     let lock: string | undefined;
     let counted = false;
+    let release: (() => void) | undefined;
     try {
       const asset = assets.get(url);
       if (method === Method.get && asset) {
@@ -242,7 +237,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         return reply(await agent.market.change(input));
       }
       if (url === Route.agent && method === Method.get) return reply(200, {
-        enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,
+        scope: (config.owner ?? '') + '/' + history.scope, enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,
         active: db.prepare('SELECT COUNT(*) AS n FROM task_runs WHERE status IN (?,?)')
           .get(State.running, State.cancelling)?.n,
       });
@@ -251,6 +246,11 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       const taskId = path.pathname.startsWith(Route.tasks + '/') && parts[4] === 'runs' ? parts[3] : null;
       const key = req.headers['idempotency-key'];
       if (key !== undefined && (typeof key !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(key))) return reply(400);
+      if (method === Method.get && path.pathname === Route.submissions) {
+        if (!key) return reply(400);
+        const receipt = history.submission(key);
+        return receipt ? reply(200, receipt) : reply(404);
+      }
       if ((path.pathname === Route.runs || taskId) && method === Method.get) {
         const cursor = Number(path.searchParams.get('cursor') ?? Number.MAX_SAFE_INTEGER);
         if (!Number.isSafeInteger(cursor) || cursor < 1) return reply(400);
@@ -348,7 +348,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         if (method === Method.get) return reply(200, tasks.list());
         if (method === Method.post) {
           const data = await body(req);
-          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone, data?.expectedFile) });
+          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone, data?.expectedFile, data?.readOnly) });
         }
         if (method === Method.delete) {
           const data = await body(req);
@@ -358,23 +358,14 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       if (method === Method.get && url === Route.models) {
         return reply(200, { object: 'list', data: [{ id: config.model, object: 'model' }] });
       }
-      if (method === Method.get && path.pathname === Route.sessions) {
-        const raw = path.searchParams.get('offset') ?? '0';
-        const q = path.searchParams.get('q')?.trim() ?? '';
-        if (!/^\d{1,8}$/.test(raw) || q.length > 128) return reply(400);
-        const offset = Number(raw);
-        const items = db.prepare(`SELECT session AS id, substr(prompt,1,48) AS title,
-          (SELECT turn FROM session_branches b WHERE b.session=turns.session) AS branch
-          FROM turns WHERE seq IN (SELECT min(seq) FROM turns GROUP BY session)
-          AND (?='' OR EXISTS (SELECT 1 FROM turns hit WHERE hit.session=turns.session AND
-            (instr(lower(hit.prompt),lower(?)) OR instr(lower(hit.answer),lower(?)))))
-          ORDER BY (SELECT max(seq) FROM turns t WHERE t.session=turns.session) DESC LIMIT ? OFFSET ?`)
-          .all(q, q, q, COWORK_SESSION_PAGE_SIZE, offset);
-        for (const item of items) if (item.branch === null) delete item.branch;
-        return reply(200, { items, more: items.length === COWORK_SESSION_PAGE_SIZE });
+      if (method === Method.get && path.pathname === Route.sessions) return reply(200, history.list(path.searchParams));
+      const id = /^\/api\/sessions\/([a-f0-9-]{36})$/.exec(path.pathname)?.[1];
+      if (id && method === Method.get) {
+        if (!path.searchParams.has('page') && !path.searchParams.has('before')) {
+          return reply(200, history.page(id, null, -1).messages);
+        }
+        return reply(200, history.page(id, path.searchParams.get('before')));
       }
-      const id = /^\/api\/sessions\/([a-f0-9-]{36})$/.exec(url)?.[1];
-      if (id && method === Method.get) return reply(200, history(id));
       if (id && method === Method.delete) {
         if (active.has(id) || runs.blocked(id)) return reply(409);
         const remote = native(id);
@@ -401,7 +392,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
             (input.id !== undefined && typeof input.id !== 'string')) return reply(400);
         const session = input.id ?? randomUUID();
         if (active.has(session)) return reply(409);
-        const messages = history(session, 20);
+        const messages = history.page(session, null).messages;
         if (input.id !== undefined && !messages.length) return reply(404);
         const team = input.team ?? [];
         if (!validTeam(team)) return reply(400);
@@ -419,6 +410,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         messages.push({ role: Role.user, content: input.prompt });
         payload = { model: config.model, messages, stream: true };
       }
+      release = await runs.quota.acquire(ModelRole.gateway, signal);
       const upstream = await fetch(config.endpoint, {
         method: Method.post, signal, redirect: 'error',
         headers: { Authorization: 'Bearer ' + config.key, 'Content-Type': 'application/json' },
@@ -451,6 +443,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       if (res.headersSent) res.end('{"error":true}\n');
       else reply(error instanceof SyntaxError ? 400 : error instanceof RangeError ? 413 : 502);
     } finally {
+      release?.();
       if (lock) active.delete(lock);
       if (counted) busy--;
     }
@@ -458,7 +451,6 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   server.on('close', async () => {
     clearInterval(timer);
     runs.approvals.cancel();
-    await pending;
     await runs.drain();
     db.close();
     await agent?.close();

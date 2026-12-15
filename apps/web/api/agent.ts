@@ -99,7 +99,8 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
       await host.bindSessionContext({
         sessionId, workspaceDir: files.root, permissionPreset: readOnly ? DshPermissionPreset.ReadOnly : DshPermissionPreset.WorkspaceWrite,
         requestId, userQuestionsDisabled: true, memoryEnabled: false,
-        customSystemPrompt: 'Use workspace_list and workspace_read for server files. When allowed use workspace_write for changes. @"path" references a workspace file. Read it with workspace_read when needed. Shell is disabled.' + context,
+        customSystemPrompt: (readOnly ? 'Read-only session. Only workspace_list and workspace_read may be used. ' : '') +
+          'Use workspace_list and workspace_read for server files. When allowed use workspace_write for changes. @"path" references a workspace file. Read it with workspace_read when needed. Shell is disabled.' + context,
       });
       await client.selectModel({ sessionId, provider, model: selected });
       const stream = client.followSession<Frame>({

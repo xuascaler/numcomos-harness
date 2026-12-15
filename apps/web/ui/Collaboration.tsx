@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
 
 import { type Approval, Decision, Progress, Route, type RunEvent, Specialist, State } from '../contract';
+import { sampleTime, useVisibleRevision } from './visibility';
 
 const en = {
-  team: 'Team', analyst: 'Analyst', planner: 'Planner', reviewer: 'Reviewer',
+  sleeping: 'Runtime asleep · Last sample', team: 'Team', analyst: 'Analyst', planner: 'Planner', reviewer: 'Reviewer',
   help: 'Each selected agent uses a separate read-only model session. Additional usage is billed.',
   allow: 'Allow once', deny: 'Deny', cancelled: 'Cancelled', timeout: 'Expired', pending: 'Waiting for approval',
   approvals: 'Tool approvals', empty: 'No pending requests', error: 'Unable to confirm. Refresh to check the request.',
   task: 'Scheduled task', chat: 'Chat', expires: 'Expires', running: 'Working', done: 'Completed', failed: 'Unavailable',
 };
 const zh: typeof en = {
-  team: '多 Agent 协作', analyst: '分析', planner: '规划', reviewer: '复核',
+  sleeping: '运行环境已休眠 · 上次采样', team: '多 Agent 协作', analyst: '分析', planner: '规划', reviewer: '复核',
   help: '每个选中的角色会使用一个独立的只读模型会话，产生额外用量。',
   allow: '仅允许一次', deny: '拒绝', cancelled: '已取消', timeout: '已过期', pending: '等待审批',
   approvals: '工具审批', empty: '暂无待审批请求', error: '未能确认结果，请刷新核对请求。',
@@ -39,20 +40,27 @@ export function Collaboration({ request, team, change, busy, active, notes, task
   const [error, warn] = useState(false);
   const [sending, send] = useState(false);
   const [revision, refresh] = useState(0);
+  const visible = useVisibleRevision();
+  const [sample, setSample] = useState<number>();
   const polling = watch || active || taskActive || !!items.length;
   useEffect(() => {
+    if (!visible) return;
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      let interval = 1200;
       try {
-        const result: Approval[] = await (await request(Route.approvals)).json();
-        if (!stop) list(result);
+        const response = await request(Route.approvals);
+        const result: Approval[] = await response.json();
+        const time = sampleTime(response);
+        if (time !== undefined) interval = 15000;
+        if (!stop) { setSample(time); list(result); warn(false); }
       } catch { if (!stop && polling) warn(true); }
-      if (!stop && polling) timer = setTimeout(poll, 1200);
+      if (!stop && polling) timer = setTimeout(poll, interval);
     }
     void poll();
     return () => { stop = true; clearTimeout(timer); };
-  }, [request, polling, revision]);
+  }, [request, polling, revision, visible]);
   async function decide(item: Approval, decision: Decision) {
     send(true);
     warn(false);
@@ -80,7 +88,8 @@ export function Collaboration({ request, team, change, busy, active, notes, task
       const note = notes.findLast(n => n.role === role);
       return <small key={role}>{t(role)} · {t(note?.status ?? State.running)} </small>;
     })}
-    {watch && !items.length && <small>{t('empty')}</small>}
+    {watch && sample !== undefined && <small>{t('sleeping')} {sample ? new Date(sample).toLocaleString() : '—'}</small>}
+    {watch && sample === undefined && !items.length && <small>{t('empty')}</small>}
     {error && <em>{t('error')}</em>}
     {items.map(item => <div key={item.id} className="approval">
       <b>{t(item.scheduled ? 'task' : 'chat')} · {item.tool}</b>

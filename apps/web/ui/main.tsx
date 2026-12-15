@@ -2,21 +2,24 @@ import './style.css';
 import './studio.css';
 
 import { ArrowUp, Download, FolderOpen, Menu, Monitor, Moon, Plus, Search, Square, Sun, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { Action, type Frame, isActive, type Message, Progress, Role, Route, type RunEvent, type Session, type Specialist, State } from '../contract';
+import { Action, type Frame, isActive, type Message, Progress, Role, Route, type RunEvent, type Session, type SessionPage, type Specialist, State, type Submission } from '../contract';
 import { Center } from './Center';
 import { Collaboration, type Note } from './Collaboration';
 import { Console } from './Console';
 import { download } from './download';
 import { Preview } from './Preview';
 import { requestKey } from './RunMonitor';
+import { discardOtherAccount, forget, receipt, remember } from './submission';
+import { observeHeaders, sampleTime, useVisibleRevision } from './visibility';
 
 const Theme = { system: 'system', light: 'light', dark: 'dark' } as const;
 const viewport = window.matchMedia('(max-width: 900px)');
 const compact = () => viewport.matches;
 const en = {
+  earlier: 'Load earlier messages', recovering: 'Restoring your last submission…',
   fork: 'Branch from here', branch: 'Branch', system: 'System', light: 'Light', dark: 'Dark', menu: 'Toggle sidebar', workspace: 'Workspace',
   hint: 'Shift + Enter for a new line', ready: 'Connected', copy: 'Copy', copied: 'Copied',
   search: 'Search chats', export: 'Export Markdown',
@@ -29,6 +32,7 @@ const en = {
   reconnect: 'Connection lost. Recovering progress…',
 };
 const zh: typeof en = {
+  earlier: '加载更早消息', recovering: '正在找回上次提交…',
   fork: '从此处分叉', branch: '分支', system: '跟随系统', light: '浅色', dark: '深色', menu: '切换侧栏', workspace: '工作台',
   hint: 'Shift + Enter 换行', ready: '已连接', copy: '复制', copied: '已复制',
   search: '搜索对话', export: '导出 Markdown',
@@ -88,7 +92,12 @@ function App() {
   const [sessions, list] = useState<Session[]>([]);
   const [query, changeQuery] = useState('');
   const [filter, applyFilter] = useState('');
-  const [more, setMore] = useState(false);
+  const [nextSession, setNextSession] = useState<number | null>(null);
+  const [before, setBefore] = useState<number | null>(null);
+  const [skipped, setSkipped] = useState(0);
+  const prepend = useRef<number | null>(null);
+  const thread = useRef<HTMLElement>(null);
+  const scope = useRef('');
   const [messages, show] = useState<Message[]>([]);
   const [id, select] = useState<string>();
   const [draft, edit] = useState('');
@@ -101,8 +110,11 @@ function App() {
   const [connecting, setConnecting] = useState(false);
   const retry = useRef<{ session?: string; prompt: string; key: string; team: string } | undefined>(undefined);
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    end.current?.scrollIntoView();
+  useLayoutEffect(() => {
+    if (prepend.current !== null && thread.current) {
+      thread.current.scrollTop = thread.current.scrollHeight - prepend.current;
+      prepend.current = null;
+    } else end.current?.scrollIntoView();
   }, [messages]);
 
   async function run(action: () => Promise<void>) {
@@ -126,16 +138,55 @@ function App() {
   }, [owner, token]);
 
   async function refresh(append = false, term = filter) {
-    if (!connected) enable((await (await request(Route.agent)).json()).enabled);
-    const page = await (await request(Route.sessions + '?offset=' + (append ? sessions.length : 0) + '&q=' + encodeURIComponent(term))).json();
+    let saved: string | undefined;
+    if (!connected) {
+      const info = await (await request(Route.agent)).json();
+      enable(info.enabled);
+      scope.current = info.scope;
+      if (info.enabled) saved = receipt(info.scope);
+      else forget();
+    }
+    const path = Route.sessions + '?q=' + encodeURIComponent(term) + (append && nextSession ? '&before=' + nextSession : '');
+    const page = await (await request(path)).json();
     applyFilter(term);
     list(append ? sessions.concat(page.items) : page.items);
-    setMore(page.more);
+    setNextSession(page.next);
     connect(true);
+    if (saved) await restore(saved);
+  }
+
+  function display(page: SessionPage) {
+    show(page.messages);
+    setBefore(page.next);
+    setSkipped(page.skipped);
+  }
+
+  async function history(session: string, cursor?: number): Promise<SessionPage> {
+    return (await request(Route.sessions + '/' + session + (cursor ? '?before=' + cursor : '?page=1'))).json();
+  }
+
+  async function earlier() {
+    if (!before || !id) return;
+    const page = await history(id, before);
+    if (thread.current) prepend.current = thread.current.scrollHeight - thread.current.scrollTop;
+    display({ ...page, messages: [...page.messages, ...messages] });
+  }
+
+  async function exportChat(session: string) {
+    const chunks = [messages];
+    let cursor = before;
+    while (cursor) {
+      const page = await history(session, cursor);
+      chunks.push(page.messages);
+      cursor = page.next;
+    }
+    download(session + '.md', new Blob([chunks.reverse().flat().map(m =>
+      '## ' + (m.role === Role.user ? t('you') : 'LobsterAI') + '\n\n' + m.content).join('\n\n'),
+    ], { type: 'text/markdown;charset=utf-8' }));
   }
 
   async function open(next?: string) {
-    show(next ? await (await request(Route.sessions + '/' + next)).json() : []);
+    display(next ? await history(next) : { messages: [], next: null, skipped: 0 });
     drafts.current.set(id ?? '', draft);
     select(next);
     setNotes([]);
@@ -145,14 +196,58 @@ function App() {
     if (compact()) { toggleSidebar(false); setPanel(false); }
   }
 
+  async function lookup(key: string, signal: AbortSignal): Promise<Submission> {
+    return (await request(Route.submissions, { signal, headers: { 'Idempotency-Key': key } })).json();
+  }
+
+  async function restore(key: string) {
+    const controller = new AbortController();
+    setConnecting(true);
+    setStream(controller);
+    warn(t('recovering'));
+    try {
+      const item = await lookup(key, controller.signal);
+      currentRun.current = item.id;
+      setConnecting(false);
+      display(item.history);
+      if (item.history.messages.length) select(item.session);
+      if (item.status === State.done) { forget(); warn(''); return; }
+      if (!isActive(item.status)) { forget(); warn(t('check')); return; }
+      const pending = [...item.history.messages, { role: Role.user, content: item.prompt }];
+      show(pending);
+      if (!await reconnect(item.id, pending, controller.signal)) {
+        if (!controller.signal.aborted) warn(t('check'));
+        return;
+      }
+      forget();
+      const page = await (await request(Route.sessions)).json();
+      list(page.items);
+      setNextSession(page.next);
+    } catch (e) {
+      if (e instanceof Response && e.status === 404) forget();
+      if (!controller.signal.aborted) warn(t('check'));
+    } finally {
+      currentRun.current = null;
+      setConnecting(false);
+      setStream(undefined);
+    }
+  }
+
   async function reconnect(runId: string, pending: Message[], signal: AbortSignal) {
     warn(t('reconnect'));
+    setNotes([]);
     let after = 0, content = '', failures = 0;
     while (!signal.aborted) {
       try {
+        if (document.hidden) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          continue;
+        }
         const path = Route.runs + '/' + runId + '/events?after=' + after;
-        const data = await (await request(path, { signal })).json();
-        if (data.deleted) return false;
+        const response = await request(path, { signal, headers: after ? observeHeaders : {} });
+        if (sampleTime(response) !== undefined) return false;
+        const data = await response.json();
+        if (data.deleted) { forget(); return false; }
         failures = 0;
         const events: RunEvent[] = data.events;
         for (const event of events) {
@@ -164,6 +259,7 @@ function App() {
         warn('');
         if (events.length === 100) continue;
         if (!isActive(data.status)) {
+          forget();
           retry.current = undefined;
           if (data.status !== State.done) return false;
           select(data.session);
@@ -183,6 +279,7 @@ function App() {
     setConnecting(agent);
     setNotes([]);
     const key = retry.current?.prompt === draft && retry.current.session === id && retry.current.team === team.join() ? retry.current.key : requestKey();
+    if (agent) remember(scope.current, key);
     retry.current = { session: id, prompt: draft, key, team: team.join() };
     setStream(controller);
     const pending = [...messages, { role: Role.user, content: draft }];
@@ -206,6 +303,7 @@ function App() {
         for (const line of lines) {
           const frame: Frame = JSON.parse(line);
           if ('error' in frame) {
+            forget();
             retry.current = undefined;
             throw new Error();
           }
@@ -219,8 +317,13 @@ function App() {
       }
       if (!saved) throw new Error();
       select(saved);
+      forget();
       retry.current = undefined;
     } catch (e) {
+      if (agent && !currentRun.current && retry.current && !controller.signal.aborted) {
+        try { currentRun.current = (await lookup(key, controller.signal)).id; }
+        catch (error) { if (error instanceof Response && error.status === 404) forget(); }
+      }
       if (!currentRun.current || !retry.current || controller.signal.aborted ||
           !await reconnect(currentRun.current, pending, controller.signal)) {
         show(messages);
@@ -238,7 +341,10 @@ function App() {
   async function enter(adminOnly: boolean) {
     const identity = await (await request(Route.identity)).json();
     setOwner(identity.owner);
-    if (adminOnly && identity.admin) setDashboard(true);
+    if (adminOnly && identity.admin) {
+      discardOtherAccount(identity.owner);
+      setDashboard(true);
+    }
     else await refresh();
   }
   useEffect(() => {
@@ -260,19 +366,26 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const visible = useVisibleRevision();
   useEffect(() => {
-    if (!owner || (!connected && !dashboard)) return;
-    const timer = setInterval(() => {
+    if (!visible || !owner || (!connected && !dashboard)) return;
+    const checkIdentity = () => {
       if (document.querySelector('dialog.center[open][data-renew], dialog.center[open] fieldset:disabled')) return;
       void fetch(Route.identity, { headers: token ? { Authorization: 'Bearer ' + token.trim() } : {} })
         .then(async res => {
-          if (res.status === 401 || (res.ok && (await res.json()).owner !== owner)) location.reload();
+          if (res.status === 401 || (res.ok && (await res.json()).owner !== owner)) {
+            forget();
+            location.reload();
+          }
         }).catch(() => {});
-    }, 60000);
+    };
+    checkIdentity();
+    const timer = setInterval(checkIdentity, 60000);
     return () => clearInterval(timer);
-  }, [owner, connected, token, dashboard]);
+  }, [owner, connected, token, dashboard, visible]);
 
   async function logout() {
+    forget();
     if (owner && !token) await request(Route.logout, { method: 'POST' });
     location.reload();
   }
@@ -323,7 +436,7 @@ function App() {
       </form>
       <nav>{sessions.map(s => <button key={s.id} disabled={busy} aria-current={id === s.id}
         onClick={() => run(() => open(s.id))}>{s.branch ? '⑂ ' + t('branch') + ' ' + s.branch + ' · ' : ''}{s.title}</button>)}
-      {more && <button disabled={busy} onClick={() => run(() => refresh(true))}>{t('more')}</button>}</nav>
+      {nextSession && <button disabled={busy} onClick={() => run(() => refresh(true))}>{t('more')}</button>}</nav>
       <div className="profile"><small>{owner || 'LobsterAI'}</small>
         <button disabled={busy} onClick={() => run(logout)}>{t('logout')}</button></div>
     </aside>
@@ -332,9 +445,7 @@ function App() {
         <button title={t('menu')} onClick={() => { if (compact()) setPanel(false); toggleSidebar(!sidebar); }}><Menu /></button>
         <div className="chat-title">{sessions.find(s => s.id === id)?.title || (id ? messages[0]?.content : t('new'))}</div>
         {id && <div className="chat-actions">
-        <button title={t('export')} disabled={busy} onClick={() => download(id + '.md', new Blob([
-          messages.map(m => '## ' + (m.role === Role.user ? t('you') : 'LobsterAI') + '\n\n' + m.content).join('\n\n'),
-        ], { type: 'text/markdown;charset=utf-8' }))}><Download /></button>
+        <button title={t('export')} disabled={busy} onClick={() => run(() => exportChat(id))}><Download /></button>
         <button title={t('delete')} disabled={busy} onClick={() => {
         if (confirm(t('confirm'))) void run(async () => {
           await request(Route.sessions + '/' + id, { method: 'DELETE' });
@@ -347,7 +458,9 @@ function App() {
         {agent && <button className="dock-toggle" title={t('workspace')} aria-current={panel} onClick={() => dock(!panel)}>
           <FolderOpen /><span>{t('workspace')}</span></button>}
       </header>
-      <section className="thread">{!messages.length && <div className="welcome">
+      <section ref={thread} className="thread">
+        {before && <button disabled={busy} onClick={() => run(earlier)}>{t('earlier')}</button>}
+        {!messages.length && <div className="welcome">
         <img src="/logo.png" alt="" /><h1>{t('ask')}</h1><small>● {agent ? 'DSH · ' : ''}{t('ready')}</small>
       </div>}
         {messages.map((m, i) => <article key={i} className={m.role === Role.user ? 'question' : 'answer'}>
@@ -359,7 +472,7 @@ function App() {
           })} disabled={busy}>{t(copied === i ? 'copied' : 'copy')}</button>
           {id && m.role === Role.assistant && <button className="copy" disabled={busy} onClick={() => run(async () => {
             const branch = await (await request(Route.fork, { method: 'POST',
-              body: JSON.stringify({ id, turn: (i + 1) / 2 }) })).json();
+              body: JSON.stringify({ id, turn: skipped + (i + 1) / 2 }) })).json();
             changeQuery('');
             await refresh(false, '');
             await open(branch.id);
@@ -382,6 +495,7 @@ function App() {
               await request(Route.runs + '/' + currentRun.current + '/' + Action.cancel, { method: 'POST' });
             } catch { warn(t('error')); return; }
           }
+          forget();
           retry.current = undefined;
           stream.abort();
         }}><Square />{t('stop')}</button>

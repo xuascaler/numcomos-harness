@@ -76,7 +76,7 @@ export async function configure(sql: postgres.Sql, settings: Settings, authorize
     if (action === Ops.assign && !profile) return 409;
     if (profile && (!vault || !endpoints.includes(profile.endpoint))) return 403;
     const change = profile ? {
-      action: Ops.provider, endpoint: profile.endpoint, models: profile.models, key: unlock(vault!, profile),
+      action: Ops.provider, providerId: profile.id, endpoint: profile.endpoint, models: profile.models, key: unlock(vault!, profile),
     } as const : changeFor(action, data, endpoints);
     if (!change) return 400;
     // Explicit projection: a raw patch or its key must never enter the journal or dashboard.

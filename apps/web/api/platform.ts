@@ -4,10 +4,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import postgres from 'postgres';
 
-import { type Metrics, Ops, Route } from '../contract';
+import { type Metrics, Observe, Ops, Route } from '../contract';
 import { notifier } from './alerts';
 import { audit, center, type Directory, installed, migrate } from './center';
 import type { Scale } from './kubernetes';
+import { observation, observe } from './observations';
 import { operations, provision } from './operations';
 import { type Authorize, coordinator, hasRequests, type Lease, Purpose } from './runtimeLease';
 import { singleSignOn } from './sso';
@@ -231,13 +232,22 @@ export async function platform(options: Options) {
       if (path === Route.identity) return reply(200, { ...account, issuer: options.oidc?.issuer });
       if (path === Route.users || path === Route.skills) return await directory.handle(path, req, account, sso.session(req), reply);
       if (!/^\/(api|v1)\//.test(path) || !['GET','POST','DELETE'].includes(req.method ?? '')) return reply(404);
+      const sample = observation(req.method, path, req.headers[Observe.request]) ? await observe(sql, user.id) : null;
+      if (sample && (sample.sleeping || !sample.generation)) {
+        res.setHeader(Observe.sample, sample.checked);
+        res.setHeader('x-lobster-owner', user.id);
+        if (route === Route.agent) return reply(200, { ready: false, active: sample.metrics?.running ?? 0 });
+        if (route.endsWith('/events')) return reply(200, { events: [] });
+        return reply(200, []);
+      }
       const lease = randomUUID();
-      const generation = await admit(user, lease);
-      const renewal = setInterval(() => {
+      const generation = sample?.generation ?? await admit(user, lease);
+      const renewal = sample ? undefined : setInterval(() => {
         void sql`UPDATE lobster_requests SET expires=clock_timestamp()+interval '200 seconds'
           WHERE id=${lease} AND expires>clock_timestamp()`.catch(() => {});
       }, 60000);
       const release = () => {
+        if (!renewal) return;
         clearInterval(renewal);
         void sql`DELETE FROM lobster_requests WHERE id=${lease}`.catch(() => {});
       };

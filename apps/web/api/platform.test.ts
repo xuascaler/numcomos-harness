@@ -107,7 +107,7 @@ test.skipIf(!connection)('Postgres serializes idle, dispatch, generation changes
     expect(JSON.stringify(stored)).not.toContain(profile.key);
     expect((await action(Catalog.save, { ...saved, key: '', endpoint: 'https://other.example/v1/chat/completions' })).status).toBe(400);
     expect((await action(Ops.assign, saved)).status).toBe(200);
-    expect(patch).toHaveBeenLastCalledWith(tenant.id, { action: Ops.provider, endpoint, key: profile.key, models: profile.models }, expect.any(String));
+    expect(patch).toHaveBeenLastCalledWith(tenant.id, { action: Ops.provider, providerId: saved.id, endpoint, key: profile.key, models: profile.models }, expect.any(String));
     expect((await action(Catalog.remove, saved)).status).toBe(409);
     expect((await action(Catalog.save, { ...saved, key: '', models: ['updated'] })).status).toBe(200);
     expect((await action(Ops.assign, saved)).status).toBe(409);
