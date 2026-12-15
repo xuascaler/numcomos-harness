@@ -25,7 +25,9 @@ cd /backup
 sha256sum -c "$FILE.sha256"
 test "$(psql -XAt -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")" = 0
 pg_restore --exit-on-error --single-transaction --no-owner --no-acl --dbname="$DATABASE_URL" "$FILE"
-psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "UPDATE lobster_runtimes SET paused=true, sleeping=false, checked=0, generation=NULL, metrics=NULL, next_due=NULL; DELETE FROM lobster_sessions; DELETE FROM lobster_flows; DELETE FROM lobster_requests;"`;
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "UPDATE lobster_runtimes r SET paused=true, checked=0, metrics=NULL, next_due=NULL,
+  sleeping=(to_jsonb(r)->>'change_id' IS NOT NULL),
+  generation=CASE WHEN to_jsonb(r)->>'change_id' IS NOT NULL THEN generation END; DELETE FROM lobster_sessions; DELETE FROM lobster_flows; DELETE FROM lobster_requests;"`;
 
 const volume = 'lobster-dumps';
 function job(recovery: boolean) {

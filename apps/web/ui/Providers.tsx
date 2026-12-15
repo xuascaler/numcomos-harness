@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import { Catalog, type Fleet, type ModelProvider, Ops, Route } from '../contract';
+import { operationId } from './operationId';
 
 const en = {
   disabled: 'Enable K8S_ADMIN_SETTINGS and set ADMIN_MODEL_ENDPOINTS and PROVIDER_VAULT_KEY on the control service.',
@@ -52,7 +53,7 @@ export function Providers({ data, request, refresh }: Props) {
     notify('');
     try {
       const res = await request(Route.ops, { method: 'POST', body: JSON.stringify({
-        action, id: item?.id, revision: item?.revision, ...fields,
+        action, operationId: operationId(), id: item?.id, revision: item?.revision, ...fields,
       }) });
       if (action === Catalog.discover) {
         const result = await res.json();
@@ -61,6 +62,7 @@ export function Providers({ data, request, refresh }: Props) {
       } else if (action === Catalog.test) notify(t('tested'));
       else { edit(undefined); notify(t('success')); refresh(); }
     } catch (error) {
+      if (action === Ops.assign || action === Ops.resetProvider) refresh();
       notify(t(error instanceof Response && error.status === 409 ? 'busy' : 'failed'));
     } finally { wait(false); }
   }
@@ -107,7 +109,7 @@ export function Providers({ data, request, refresh }: Props) {
         <div>{item.models.join(' · ')}</div>
         {assigned.map(r => <div key={r.owner}>{r.owner} · v{r.provider_revision}
           {item.revision !== r.provider_revision && <em> · {t('pending')}</em>}
-          {r.sleeping && r.enabled && data.endpoints.length > 0 &&
+          {r.sleeping && r.enabled && !r.change && !r.waking && data.endpoints.length > 0 &&
             <button onClick={() => confirm(r.owner + ' · ' + t('restore') + '?') &&
               void send(Ops.resetProvider, undefined, { owner: r.owner })}>{t('restore')}</button>}
         </div>)}
@@ -118,7 +120,7 @@ export function Providers({ data, request, refresh }: Props) {
         }}>
           <select name="owner" required defaultValue="">
             <option value="" disabled>{t('account')}</option>
-            {data.runtimes.filter(r => r.sleeping && r.enabled).map(r => <option key={r.owner}>{r.owner}</option>)}
+            {data.runtimes.filter(r => r.sleeping && r.enabled && !r.change && !r.waking).map(r => <option key={r.owner}>{r.owner}</option>)}
           </select><button>{t('assign')}</button>
         </form>}
         {enabled && <button onClick={() => open(item)}>{t('edit')}</button>}

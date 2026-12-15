@@ -2,6 +2,7 @@ import { Maximize2, Minimize2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { Route, State, type Task } from '../contract';
+import { DeliveryStatus } from './DeliveryStatus';
 import { Extensions } from './Extensions';
 import { Files } from './Files';
 import { requestKey, runLabel, RunMonitor } from './RunMonitor';
@@ -11,6 +12,7 @@ const en = {
   execute: 'Run now', runs: 'Run history', back: 'Back to server',
   panel: 'Server', files: 'Workspace', tasks: 'Scheduled tasks', save: 'Save', remove: 'Delete',
   name: 'File name', content: 'UTF-8 text', schedule: 'Cron (5 fields)', prompt: 'Task instructions',
+  expected: 'Required text file path (optional)', verified: 'Last verified result',
   zone: 'Time zone', add: 'Schedule', refresh: 'Refresh', close: 'Close', confirm: 'Delete this item?',
   waiting: 'Waiting', running: 'Running', failed: 'Failed', done: 'Completed', error: 'Operation failed',
   next: 'Next run', result: 'View result', empty: 'None', new: 'New file', overwrite: 'Replace this file?',
@@ -20,6 +22,7 @@ const zh: typeof en = {
   execute: '立即执行', runs: '执行记录', back: '返回服务器面板',
   panel: '服务器', files: '工作区', tasks: '定时任务', save: '保存', remove: '删除',
   name: '文件名', content: 'UTF-8 文本', schedule: 'Cron（五段）', prompt: '任务指令',
+  expected: '预期交付的文本文件路径（可选）', verified: '上次核验通过的结果',
   zone: '时区', add: '创建任务', refresh: '刷新', close: '关闭', confirm: '确认删除？',
   waiting: '等待执行', running: '执行中', failed: '执行失败', done: '已完成', error: '操作失败',
   next: '下次执行', result: '查看结果', empty: '暂无', new: '新建文件', overwrite: '覆盖已有文件？',
@@ -27,7 +30,8 @@ const zh: typeof en = {
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 
 const Tab = { files: 'files', tasks: 'tasks', runs: 'runs', extensions: 'extensions' } as const;
-export function Console({ request, view, visible, close, reference, disabled, managed }: {
+export function Console({ request, view, visible, close, reference, disabled, managed, onTaskActivity }: {
+  onTaskActivity: (active: boolean) => void;
   managed: boolean;
   request: (path: string, init?: RequestInit) => Promise<Response>;
   view: (id: string) => void;
@@ -42,6 +46,7 @@ export function Console({ request, view, visible, close, reference, disabled, ma
   const [tasks, schedule] = useState<Task[]>([]);
   const [servers, sync] = useState<string[]>([]);
   const [prompt, change] = useState('');
+  const [expectedFile, setExpectedFile] = useState('');
   const [cron, setCron] = useState('0 9 * * *');
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
   const [error, warn] = useState(false);
@@ -78,7 +83,7 @@ export function Console({ request, view, visible, close, reference, disabled, ma
     </div>
     <div hidden={tab !== Tab.files}><Files disabled={disabled} request={request} visible={visible && tab === Tab.files} reference={reference} /></div>
     {visible && tab === Tab.extensions && <Extensions managed={managed} request={request} disabled={disabled} />}
-    {visible && tab === Tab.runs && <RunMonitor key={history} request={request} taskId={history}
+    {visible && tab === Tab.runs && <RunMonitor onTaskActivity={onTaskActivity} key={history} request={request} taskId={history}
       clear={() => inspect('')} changed={refresh} view={id => { if (!disabled) view(id); }} />}
     <div hidden={tab !== Tab.tasks}>
       <button disabled={busy} onClick={() => run(refresh)}>{t('refresh')}</button>
@@ -88,17 +93,21 @@ export function Console({ request, view, visible, close, reference, disabled, ma
         <h3>{t('tasks')}</h3>
         <label>{t('schedule')}<input value={cron} onChange={e => setCron(e.target.value)} /></label>
         <label>{t('zone')}<input value={zone} onChange={e => setZone(e.target.value)} /></label>
+        <label>{t('expected')}<input value={expectedFile} onChange={e => setExpectedFile(e.target.value)} /></label>
         <textarea placeholder={t('prompt')} value={prompt} onChange={e => change(e.target.value)} />
         <button disabled={!prompt.trim()} onClick={() => run(async () => {
-          await request(Route.tasks, { method: 'POST', body: JSON.stringify({ schedule: cron, zone, prompt }) });
+          await request(Route.tasks, { method: 'POST', body: JSON.stringify({ schedule: cron, zone, prompt, expectedFile: expectedFile.trim() || undefined }) });
           change('');
+          setExpectedFile('');
           await refresh();
         })}>{t('add')}</button>
         {tasks.map(task => <article key={task.id}>
           <b>{task.prompt}</b>
           <div>{task.schedule} · {task.zone} · {runLabel(task.status)}</div>
+          {task.expectedFile && <small>{task.expectedFile}</small>}
+          {task.delivery && <DeliveryStatus run={task} task />}
           <div>{t('next')} {new Date(task.due).toLocaleString()}</div>
-          {task.result && <button disabled={disabled} onClick={() => view(task.result!)}>{t('result')}</button>}
+          {task.result && <button disabled={disabled} onClick={() => view(task.result!)}>{t(task.expectedFile ? 'verified' : 'result')}</button>}
           <button onClick={() => inspect(task.id)}>{t('runs')}</button>
           <button disabled={task.status === State.running || task.status === State.review} onClick={() => run(async () => {
             const key = manualKey.current.get(task.id) ?? requestKey();

@@ -272,7 +272,8 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
           const after = Number(path.searchParams.get('after') ?? 0);
           if (!Number.isSafeInteger(after) || after < 0) return reply(400);
           return reply(200, { session: run.session, deleted: run.deleted, status: run.status,
-            failure: run.failure, events: runs.events(run.id, after) });
+            failure: run.failure, delivery: run.delivery, denied: run.denied, timeouts: run.timeouts,
+            events: runs.events(run.id, after) });
         }
         if (method === Method.post && agent && parts[4] === Action.cancel) {
           runs.cancel(run);
@@ -347,7 +348,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         if (method === Method.get) return reply(200, tasks.list());
         if (method === Method.post) {
           const data = await body(req);
-          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone) });
+          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone, data?.expectedFile) });
         }
         if (method === Method.delete) {
           const data = await body(req);

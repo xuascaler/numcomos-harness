@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { Action, isActive, Progress, Route, type Run, type RunEvent, State } from '../contract';
 import { CollaborationEvent } from './Collaboration';
+import { DeliveryStatus } from './DeliveryStatus';
 
 const en = {
   title: 'Run history', older: 'Older', latest: 'Latest', all: 'All runs', cancel: 'Stop',
@@ -59,6 +60,8 @@ function Timeline({ run, request }: { run: Run; request: Request }) {
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [request, run.id]);
+  const proof = events.find(e => e.kind === Progress.delivery);
+  const verified = proof && JSON.parse(proof.text).fileId;
   return <div className="timeline">
     {failed && <em>{runLabel('failedLoad')}</em>}
     <small>{run.id} · {run.snapshot}</small>
@@ -79,16 +82,22 @@ function Timeline({ run, request }: { run: Run; request: Request }) {
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         } catch { fail(true); }
-      }}>{runLabel('download')} · {file.name} ({file.size} B)</button>;
+      }}>{verified === file.fileId && '✓ '}{runLabel('download')} · {file.name} ({file.size} B)</button>;
     })}
     <div>{events.filter(e => e.kind === Progress.text).map(e => e.text).join('')}</div>
   </div>;
 }
 
-export function RunMonitor({ request, view, taskId, clear, changed }: {
+export function RunMonitor({ request, view, taskId, clear, changed, onTaskActivity }: {
+  onTaskActivity: (active: boolean) => void;
   request: Request; view: (session: string) => void; taskId?: string; clear: () => void; changed: () => Promise<void>;
 }) {
   const [items, setItems] = useState<Run[]>([]);
+  const watching = items.some(run => run.taskId && isActive(run.status));
+  useEffect(() => {
+    onTaskActivity(watching);
+    return () => onTaskActivity(false);
+  }, [onTaskActivity, watching]);
   const [cursor, setCursor] = useState<number>();
   const [selected, select] = useState<string>();
   const [failed, fail] = useState(false);
@@ -136,6 +145,7 @@ export function RunMonitor({ request, view, taskId, clear, changed }: {
         {run.finished && run.started > 0 && ' · ' + Math.round((run.finished - run.started) / 1000) + 's'}</small>
       <div>{run.prompt.slice(0, 120)}</div>
       <b>{runLabel(run.status)}{run.failure && ' · ' + runLabel(run.failure)}</b>
+      <DeliveryStatus run={run} task={!!run.taskId} />
       {!!run.deleted && run.status === State.done && <small> · {runLabel('removed')}</small>}
       {!run.deleted && run.status === State.done && <button onClick={() => view(run.session)}>{runLabel('result')}</button>}
       {(run.status === State.running || run.status === State.review) &&

@@ -1,7 +1,7 @@
 import { readFileSync, statfsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { type Metrics, Progress, State } from '../contract';
+import { Delivery, type Metrics, Progress, State } from '../contract';
 
 function cgroup(file: string) {
   try { return readFileSync('/sys/fs/cgroup/' + file, 'utf8').trim(); }
@@ -36,8 +36,10 @@ export function sampler(db: DatabaseSync, root: string) {
     } catch { /* Unavailable on some volumes. */ }
     const since = now - 86400000;
     const totals = db.prepare(`SELECT count(*) FILTER (WHERE status=?) AS done,
-      count(*) FILTER (WHERE status=?) AS failed, count(*) FILTER (WHERE status=?) AS cancelled
-      FROM task_runs WHERE started>=?`).get(State.done, State.failed, State.cancelled, since)!;
+      count(*) FILTER (WHERE status=?) AS failed, count(*) FILTER (WHERE status=?) AS cancelled,
+      count(*) FILTER (WHERE delivery=?) AS delivered, count(*) FILTER (WHERE delivery=?) AS missing,
+      sum(denied) AS denied, sum(timeouts) AS timeouts
+      FROM task_runs WHERE started>=?`).get(State.done, State.failed, State.cancelled, Delivery.delivered, Delivery.missing, since)!;
     const pending = (state: string) => Number(db.prepare('SELECT count(*) AS n FROM task_runs WHERE status=?')
       .get(state)?.n);
     cached = {
@@ -46,7 +48,9 @@ export function sampler(db: DatabaseSync, root: string) {
       tasks: Number(db.prepare('SELECT count(*) AS n FROM tasks').get()?.n),
       running: pending(State.running) + pending(State.cancelling), review: pending(State.review),
       done: Number(totals.done), failed: Number(totals.failed), cancelled: Number(totals.cancelled),
-      recent: db.prepare(`SELECT id,status,started,taskId IS NOT NULL AS scheduled,failure
+      delivered: Number(totals.delivered), missing: Number(totals.missing),
+      denied: Number(totals.denied), timeouts: Number(totals.timeouts),
+      recent: db.prepare(`SELECT id,status,started,delivery,denied,timeouts,taskId IS NOT NULL AS scheduled,failure
         FROM task_runs ORDER BY cursor DESC LIMIT 10`).all() as Metrics['recent'],
       tools: db.prepare('SELECT text AS name,at FROM run_events WHERE kind=? ORDER BY seq DESC LIMIT 10')
         .all(Progress.tool) as Metrics['tools'],

@@ -2,7 +2,7 @@ import type postgres from 'postgres';
 
 import type { Metrics } from '../contract';
 
-const Alert = { heartbeat: 'heartbeat', review: 'review', failed: 'failed', cpu: 'cpu', memory: 'memory',
+export const Alert = { missing: 'deliveryMissing', denied: 'approvalDenied', timeouts: 'approvalTimeout', heartbeat: 'heartbeat', review: 'review', failed: 'failed', cpu: 'cpu', memory: 'memory',
   storage: 'storage', firing: 'firing', resolved: 'resolved' } as const;
 type Sample = { owner: string; enabled: boolean; sleeping: boolean; checked: string; metrics: Metrics | null };
 
@@ -14,6 +14,9 @@ export function conditions(sample: Sample, now: number) {
   const issues: string[] = [];
   if (m.review) issues.push(Alert.review);
   if (m.failed) issues.push(Alert.failed);
+  if (m.missing) issues.push(Alert.missing);
+  if (m.denied) issues.push(Alert.denied);
+  if (m.timeouts) issues.push(Alert.timeouts);
   if (high(m.cpu, m.cpuLimit)) issues.push(Alert.cpu);
   if (high(m.memory, m.memoryLimit)) issues.push(Alert.memory);
   if (high(m.storage, m.capacity)) issues.push(Alert.storage);

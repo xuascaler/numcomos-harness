@@ -1,23 +1,37 @@
 export const Catalog = { save: 'saveProvider', remove: 'deleteProvider', discover: 'discoverModels', test: 'testProvider' } as const;
 export type ModelProvider = { id: string; name: string; endpoint: string; models: string[]; revision: number };
 export const Ops = {
+  intent: 'configIntent', confirmApplied: 'confirmApplied', confirmNotApplied: 'confirmNotApplied', rejected: 'configRejected',
   assign: 'assign',
   quota: 'quota', provider: 'provider', resetProvider: 'resetProvider',
   pause: 'pause', resume: 'resume', sleep: 'sleep', wake: 'wake', restart: 'restart', model: 'model',
   sso: 'sso', login: 'login', logout: 'logout',
 } as const;
+export const Delivery = {
+  unconfigured: 'unconfigured', pending: 'pending', delivered: 'delivered', missing: 'missing', review: 'review',
+} as const;
+export type Delivery = typeof Delivery[keyof typeof Delivery];
+export type DeliverySummary = { delivery: Delivery; denied: number; timeouts: number };
 export type Metrics = {
+  delivered?: number; missing?: number; denied?: number; timeouts?: number;
   model: string; models: string[]; mcp: number; tasks: number; running: number; review: number;
   done: number; failed: number; cancelled: number; memory: number | null; memoryLimit: number | null;
   storage: number | null; capacity: number | null; cpu: number | null; cpuLimit: number | null;
   usage: { model: string; input: number; output: number; calls: number; usd?: number }[];
-  recent: { id: string; status: string; started: number; scheduled: number; failure: string | null }[];
+  recent: (Partial<DeliverySummary> & { id: string; status: string; started: number; scheduled: number; failure: string | null })[];
   tools: { name: string; at: number }[];
+};
+export const ChangeState = { applying: 'applying', review: 'review', applied: 'applied', notApplied: 'notApplied' } as const;
+export type ChangeState = typeof ChangeState[keyof typeof ChangeState];
+export type ConfigIntent = {
+  operationId: string; action: typeof Ops.assign | typeof Ops.quota | typeof Ops.provider | typeof Ops.resetProvider;
+  state: ChangeState; endpoint: string | null; provider: string | null; revision: number | null;
+  cpu: number | null; memory: number | null;
 };
 export type Fleet = {
   providers: ModelProvider[]; vault: boolean;
   scalable: boolean; configurable: boolean; endpoints: string[]; webhook: boolean;
-  runtimes: { provider_id: string | null; provider_revision: number | null; owner: string; enabled: boolean; label: string | null; online: boolean; sleeping: boolean;
+  runtimes: { change?: ConfigIntent | null; waking?: boolean; provider_id: string | null; provider_revision: number | null; owner: string; enabled: boolean; label: string | null; online: boolean; sleeping: boolean;
     paused: boolean; checked: string; next_due: string | null; selected: string | null; endpoint: string | null; cpu_limit: number | null; memory_limit: number | null; metrics: Metrics | null }[];
   audit: { actor: string; action: string; target: string; at: string }[];
 };
@@ -71,18 +85,20 @@ export const Failure = {
 } as const;
 export type Failure = typeof Failure[keyof typeof Failure];
 export const Progress = {
-  specialist: 'specialist', approval: 'approval',
+  delivery: 'delivery', specialist: 'specialist', approval: 'approval',
   dispatch: 'dispatch', accepted: 'accepted', text: 'text', artifact: 'artifact', tool: 'tool',
 } as const;
 export const Action = { cancel: 'cancel', acknowledge: 'acknowledge', events: 'events' } as const;
-export type Run = {
+export type Run = DeliverySummary & {
   cursor: number; id: string; taskId: string | null; session: string; prompt: string;
   scheduledAt: number | null; started: number; finished: number | null; status: Task['status'];
   failure: Failure | null; deleted: number; snapshot: string; requestId: string; native: string | null;
 };
 export type RunEvent = { seq: number; at: number; kind: string; text: string };
 export const isActive = (status: Task['status']) => status === State.running || status === State.cancelling;
-export type Task = { id: string; schedule: string; zone: string; prompt: string; due: number;
+export type Task = {
+  delivery: Delivery | null; denied: number; timeouts: number; expectedFile: string | null;
+  id: string; schedule: string; zone: string; prompt: string; due: number;
   status: typeof State[keyof typeof State]; result: string | null };
 export const Role = { user: 'user', assistant: 'assistant' } as const;
 export type Message = { role: typeof Role[keyof typeof Role]; content: string };

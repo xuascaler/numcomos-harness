@@ -9,6 +9,7 @@ import { notifier } from './alerts';
 import { audit, center, type Directory, installed, migrate } from './center';
 import type { Scale } from './kubernetes';
 import { operations, provision } from './operations';
+import { type Authorize, coordinator, hasRequests, type Lease, Purpose } from './runtimeLease';
 import { singleSignOn } from './sso';
 import { hash, service, type Tenant } from './tenants';
 
@@ -16,14 +17,14 @@ type Options = Directory & {
   database: string;
   scale?: Scale;
   idleMs: number;
+  maxConcurrentStarts?: number;
   address?: (id: string) => string;
 };
-type RuntimeState = { sleeping: boolean; generation: string | null; paused: boolean; selected: string | null };
-type Row = RuntimeState & { last_active: string; next_due: string | null };
 type Report = { model?: string; defaultModel?: string; paused?: boolean; metrics?: Metrics; skills?: string; owner: string; generation: string; busy: boolean; due: number | null };
 
 export async function platform(options: Options) {
-  if (!options.database || !Number.isSafeInteger(options.idleMs) || options.idleMs < 60000) {
+  const limit = options.maxConcurrentStarts ?? 4;
+  if (!Number.isSafeInteger(limit) || limit <= 0 || !options.database || !Number.isSafeInteger(options.idleMs) || options.idleMs < 60000) {
     throw new Error('Invalid platform configuration');
   }
   const sql = postgres(options.database, { max: 12, connect_timeout: 5, onnotice: () => {} });
@@ -68,9 +69,11 @@ export async function platform(options: Options) {
     return report;
   }
 
-  async function ready(tx: postgres.TransactionSql, user: Tenant, row: RuntimeState) {
-    const report = await boot(user, row);
-    const skills = await installed(tx, user.id);
+  const leases = coordinator(sql, limit);
+  async function ready(user: Tenant, lease: Lease) {
+    const { row } = lease;
+    const report = await boot(user, lease);
+    const skills = await leases.guarded(lease, tx => installed(tx, user.id));
     const body = JSON.stringify(skills);
     const selected = row.selected || report.defaultModel;
     if ((report.skills !== hash(body) && (skills.length || report.skills !== undefined)) ||
@@ -86,11 +89,13 @@ export async function platform(options: Options) {
     return report.generation;
   }
 
-  async function boot(user: Tenant, row: RuntimeState) {
+  async function boot(user: Tenant, lease: Lease) {
+    const { row } = lease;
     if (!options.scale) return control(user);
-    if (!row.sleeping) {
+    if (!row.sleeping && !row.waking) {
       try { return await control(user); } catch { /* Restore missing replica below. */ }
     }
+    await leases.reserveStart(lease);
     await options.scale(user.id, 1);
     const until = Date.now() + 120000;
     while (Date.now() < until) {
@@ -103,34 +108,35 @@ export async function platform(options: Options) {
     throw new Error('Runtime startup timeout');
   }
 
-  // One PostgreSQL row lock serializes scale changes and dispatch admission per user.
-  async function admit(user: Tenant, lease: string) {
-    return sql.begin(async tx => {
-      const [row] = await tx<Row[]>`SELECT * FROM lobster_runtimes WHERE owner=${user.id} FOR UPDATE`;
-      const generation = await ready(tx, user, row);
-      await tx`UPDATE lobster_runtimes SET last_active=${Date.now()}, sleeping=false,
-        generation=${generation} WHERE owner=${user.id}`;
-      await tx`INSERT INTO lobster_requests VALUES(${lease},${user.id},now()+interval '200 seconds')`;
-      return generation;
+  async function admit(user: Tenant, requestId: string) {
+    let generation = '';
+    const result = await leases.perform(user.id, Purpose.request, async lease => {
+      generation = await ready(user, lease);
+      await leases.guarded(lease, async tx => {
+        await tx`UPDATE lobster_runtimes SET last_active=${Date.now()},sleeping=false,waking=false,
+          generation=${generation} WHERE owner=${user.id}`;
+        await tx`INSERT INTO lobster_requests VALUES(${requestId},${user.id},clock_timestamp()+interval '200 seconds')`;
+      });
+      return 200;
     });
+    if (result !== 200) throw new Error('Runtime unavailable');
+    return generation;
   }
 
   async function tick(user: Tenant) {
-    return sql.begin(async tx => {
-      const [row] = await tx<Row[]>`SELECT * FROM lobster_runtimes WHERE owner=${user.id}
-        AND (NOT sleeping OR NOT paused AND next_due<=${Date.now() + 30000}) AND checked<=${Date.now() - 1000}
-        FOR UPDATE SKIP LOCKED`;
-      if (!row) return;
-      await tx`DELETE FROM lobster_requests WHERE owner=${user.id} AND expires<=now()`;
-      if (!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${user.id} AND enabled`).length) {
-        if (options.scale && !row.sleeping) {
+    await leases.perform(user.id, Purpose.schedule, async lease => {
+      const { row } = lease;
+      if (!row.enabled) {
+        if (options.scale && (!row.sleeping || row.waking) && !await hasRequests(sql, user.id)) {
           await options.scale(user.id, 0);
-          await tx`UPDATE lobster_runtimes SET sleeping=true,next_due=NULL WHERE owner=${user.id}`;
+          await leases.guarded(lease, async tx => {
+            await tx`UPDATE lobster_runtimes SET sleeping=true,waking=false,next_due=NULL WHERE owner=${user.id}`;
+          });
         }
-        return;
+        return 200;
       }
-      const generation = await ready(tx, user, row);
-      if (!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${user.id} AND enabled`).length) return;
+      const generation = await ready(user, lease);
+      await leases.guarded(lease, async () => {});
       const report = await control(user, generation);
       if (typeof report.busy !== 'boolean' || (report.due !== null && !Number.isSafeInteger(report.due))) {
         throw new Error('Invalid runtime status');
@@ -139,12 +145,48 @@ export async function platform(options: Options) {
       const active = row.sleeping || generation !== row.generation || report.busy ? now : Number(row.last_active);
       const sleep = !!options.scale && now - active >= options.idleMs &&
         (row.paused || report.due === null || report.due > now + 60000) &&
-        !(await tx`SELECT 1 FROM lobster_requests WHERE owner=${user.id} LIMIT 1`).length;
+        await leases.guarded(lease, async tx => {
+          if (await hasRequests(tx, user.id)) return false;
+          await tx`UPDATE lobster_runtimes SET operation_kind=${Purpose.sleep} WHERE owner=${user.id}`;
+          return true;
+        });
       if (sleep) await options.scale!(user.id, 0);
-      await tx`UPDATE lobster_runtimes SET generation=${generation}, sleeping=${sleep},
-        metrics=${report.metrics ? tx.json(report.metrics) : null},
-        last_active=${active}, next_due=${report.due}, checked=${now} WHERE owner=${user.id}`;
+      await leases.guarded(lease, async tx => {
+        await tx`UPDATE lobster_runtimes SET generation=${generation}, sleeping=${sleep},waking=false,
+          metrics=${report.metrics ? tx.json(report.metrics) : null},
+          last_active=${active}, next_due=${report.due}, checked=${now} WHERE owner=${user.id}`;
+      });
+      return 200;
     });
+  }
+
+  async function manage(target: Tenant, action: Purpose, authorize: Authorize, actor: string) {
+    return leases.perform(target.id, action, async lease => {
+      const { row } = lease;
+      let generation = row.generation, due = row.next_due;
+      if (action === Ops.wake) {
+        generation = await ready(target, lease);
+      } else {
+        const state = await control(target);
+        if (state.busy !== false || state.generation !== generation ||
+          (!row.paused && state.due !== null && state.due <= Date.now() + 60000)) return 409;
+        due = state.due === null ? null : String(state.due);
+        if (!await leases.guarded(lease, authorize)) return 403;
+        if (action === Ops.sleep) await options.scale!(target.id, 0);
+        else {
+          const result = await fetch(endpoint(target.id) + Route.restart, { method: 'POST',
+            headers: headers(target, state.generation), signal: AbortSignal.timeout(5000), redirect: 'error' });
+          await result.body?.cancel();
+          if (!result.ok) return 409;
+        }
+      }
+      return leases.guarded(lease, async tx => {
+        await tx`UPDATE lobster_runtimes SET sleeping=${action === Ops.sleep},waking=false,last_active=${Date.now()},
+          next_due=${due},generation=${generation},checked=0 WHERE owner=${target.id}`;
+        await audit(tx, actor, action, target.id);
+        return 200;
+      });
+    }, authorize);
   }
 
   const server = createServer(async (req, res) => {
@@ -184,31 +226,19 @@ export async function platform(options: Options) {
         if (!account.admin) return reply(403);
         return await operations(sql, options, !!options.scale, req,
           tx => directory.verifyAdmin(tx, req, sso.session(req), account.owner), account.owner,
-          async (target, row, action) => {
-            if (action === Ops.wake) {
-              row.generation = await boot(target, row).then(report => report.generation);
-              return true;
-            }
-            const state = await control(target);
-            if (state.busy !== false || state.generation !== row.generation ||
-              (!row.paused && state.due !== null && state.due <= Date.now() + 60000)) return false;
-            row.next_due = state.due === null ? null : String(state.due);
-            if (action === Ops.sleep) await options.scale!(target.id, 0);
-            else {
-              const result = await fetch(endpoint(target.id) + Route.restart, { method: 'POST',
-                headers: headers(target, state.generation), signal: AbortSignal.timeout(5000), redirect: 'error' });
-              await result.body?.cancel();
-              return result.ok;
-            }
-            return true;
-          }, reply);
+          manage, reply);
       }
       if (path === Route.identity) return reply(200, { ...account, issuer: options.oidc?.issuer });
       if (path === Route.users || path === Route.skills) return await directory.handle(path, req, account, sso.session(req), reply);
       if (!/^\/(api|v1)\//.test(path) || !['GET','POST','DELETE'].includes(req.method ?? '')) return reply(404);
       const lease = randomUUID();
       const generation = await admit(user, lease);
+      const renewal = setInterval(() => {
+        void sql`UPDATE lobster_requests SET expires=clock_timestamp()+interval '200 seconds'
+          WHERE id=${lease} AND expires>clock_timestamp()`.catch(() => {});
+      }, 60000);
       const release = () => {
+        clearInterval(renewal);
         void sql`DELETE FROM lobster_requests WHERE id=${lease}`.catch(() => {});
       };
       if (res.destroyed) return release();

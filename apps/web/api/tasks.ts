@@ -3,8 +3,9 @@ import type { DatabaseSync } from 'node:sqlite';
 
 import { Cron } from 'croner';
 
-import { State } from '../contract';
+import { officeKind, State } from '../contract';
 import { atomic, Conflict, type Runs } from './runs';
+import { validWorkspacePath } from './workspace';
 
 export function createTasks(db: DatabaseSync, runs: Runs) {
   const next = (schedule: string, zone: string) => {
@@ -16,12 +17,13 @@ export function createTasks(db: DatabaseSync, runs: Runs) {
     throw new SyntaxError();
   };
 
-  function add(prompt: string, schedule: string, zone: string) {
+  function add(prompt: string, schedule: string, zone: string, expectedFile?: string | null) {
+    if (expectedFile != null && (!validWorkspacePath(expectedFile) || officeKind(expectedFile))) throw new SyntaxError();
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16000 ||
         typeof schedule !== 'string' || typeof zone !== 'string') throw new SyntaxError();
     const id = randomUUID();
-    db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,NULL)').run(id, prompt, schedule, zone,
-      next(schedule, zone), State.waiting);
+    db.prepare('INSERT INTO tasks(id,prompt,schedule,zone,due,status,expectedFile) VALUES(?,?,?,?,?,?,?)').run(id, prompt, schedule, zone,
+      next(schedule, zone), State.waiting, expectedFile ?? null);
     return id;
   }
   async function tick() {
@@ -50,7 +52,9 @@ export function createTasks(db: DatabaseSync, runs: Runs) {
     return run.id;
   }
   return {
-    add, tick, manual, list: () => db.prepare('SELECT * FROM tasks ORDER BY due').all(),
+    add, tick, manual, list: () => db.prepare(`SELECT t.*,r.delivery,coalesce(r.denied,0) AS denied,
+      coalesce(r.timeouts,0) AS timeouts FROM tasks t
+      LEFT JOIN task_runs r ON r.cursor=(SELECT max(cursor) FROM task_runs WHERE taskId=t.id) ORDER BY due`).all(),
     remove: (id: string) => db.prepare('DELETE FROM tasks WHERE id=? AND status<>?').run(id, State.running).changes,
   };
 }

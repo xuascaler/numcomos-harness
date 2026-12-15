@@ -20,7 +20,7 @@ async function connect() {
           client: env.OIDC_CLIENT_ID ?? '', secret: env.OIDC_CLIENT_SECRET ?? '',
         } : undefined,
         database: env.DATABASE_URL ?? '', idleMs: Number(env.IDLE_SECONDS ?? 1800) * 1000,
-        webhook: env.ALERT_WEBHOOK_URL,
+        maxConcurrentStarts: Number(env.MAX_CONCURRENT_STARTS ?? 4), webhook: env.ALERT_WEBHOOK_URL,
         settings: env.KUBERNETES_SERVICE_HOST && env.K8S_ADMIN_SETTINGS === 'true'
           ? { vault: vaultKey(env.PROVIDER_VAULT_KEY), endpoints: modelEndpoints(env.ADMIN_MODEL_ENDPOINTS ?? ''), patch: patchSettings } : undefined,
         scale: env.KUBERNETES_SERVICE_HOST ? scaleDeployment : undefined,

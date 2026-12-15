@@ -8,15 +8,20 @@ export const Tool = { list: 'workspace_list', read: 'workspace_read', write: 'wo
 const valid = (name: string) => /^[\p{L}\p{N}_-][\p{L}\p{N}_. ()-]{0,149}$/u.test(name) &&
   !/[. ]$/.test(name) && Buffer.byteLength(name) <= 240 && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name);
 
+export function validWorkspacePath(name: unknown): name is string {
+  if (typeof name !== 'string') return false;
+  const parts = name.split('/');
+  return parts.length <= 16 && parts.every(valid);
+}
+
 export class Workspace {
   constructor(readonly root: string) {
     mkdirSync(root, { recursive: true });
   }
 
   private access<T>(name: unknown, operation: (path: string, parent: string) => T): T {
-    if (typeof name !== 'string') throw new RangeError();
+    if (!validWorkspacePath(name)) throw new RangeError();
     const parts = name.split('/');
-    if (parts.length > 16 || !parts.every(valid)) throw new RangeError();
     const leaf = parts.pop()!;
     const handles: number[] = [];
     let parent = this.root;

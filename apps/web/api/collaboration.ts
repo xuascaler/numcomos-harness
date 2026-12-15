@@ -5,19 +5,48 @@ import { type Approval, Decision, type Run, Specialist, State } from '../contrac
 import type { Agent } from './agent';
 import { Tool } from './workspace';
 
+export type ToolReceipt = {
+  callId?: string; isError?: boolean; error?: unknown;
+  message?: { callId?: string; toolCallId?: string; isError?: boolean };
+  meta?: { lobsterToolResult?: { isError?: boolean } };
+};
+
+// Only a correlated, successful MCP result clears uncertainty about an approved external operation.
+export function mcpReceipts() {
+  const pending = new Set<string>();
+  let unknown = false;
+  return {
+    sent(id?: string) {
+      if (!id || pending.has(id)) unknown = true;
+      else pending.add(id);
+    },
+    receive(result: ToolReceipt) {
+      const id = result.message?.callId ?? result.message?.toolCallId ?? result.callId;
+      if (id && !result.error && !result.isError && !result.message?.isError && !result.meta?.lobsterToolResult?.isError) {
+        pending.delete(id);
+      }
+    },
+    uncertain: () => unknown || pending.size > 0,
+  };
+}
+
 export function validTeam(value: unknown): value is Specialist[] {
   return Array.isArray(value) && value.length <= Object.keys(Specialist).length &&
     new Set(value).size === value.length && value.every(id => Object.values(Specialist).includes(id));
 }
 
-export function approvalQueue(record: (run: string, tool: string, decision: Decision) => void) {
+export function approvalQueue(record: (run: string, tool: string, decision: Decision, approvalId: string) => void) {
   const pending = new Map<string, { item: Approval; settle: (decision: Decision) => void }>();
   function ask(run: Run, signal: AbortSignal, tool: string, args: unknown) {
-    if (signal.aborted || pending.size >= 32) return Promise.resolve(false);
+    if (signal.aborted) return Promise.resolve(false);
     const id = randomUUID();
+    if (pending.size >= 32) {
+      record(run.id, tool, Decision.deny, id);
+      return Promise.resolve(false);
+    }
     const item: Approval = { id, runId: run.id, session: run.session, scheduled: !!run.taskId,
       prompt: run.prompt, tool, args, expires: Date.now() + 60000 };
-    record(run.id, tool, Decision.pending);
+    record(run.id, tool, Decision.pending, id);
     return new Promise<boolean>(resolve => {
       const cancel = () => settle(Decision.cancelled);
       const timer = setTimeout(() => settle(Decision.timeout), 60000);
@@ -25,7 +54,7 @@ export function approvalQueue(record: (run: string, tool: string, decision: Deci
         if (!pending.delete(id)) return;
         clearTimeout(timer);
         signal.removeEventListener('abort', cancel);
-        try { record(run.id, tool, decision); } catch { resolve(false); return; }
+        try { record(run.id, tool, decision, id); } catch { resolve(false); return; }
         resolve(decision === Decision.allow);
       }
       pending.set(id, { item, settle });

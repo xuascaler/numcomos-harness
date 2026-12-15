@@ -229,7 +229,7 @@ test('managed scheduling respects pause and reports usage without prompts or sec
   try {
     expect((await sync('forbidden', false)).status).toBe(409);
     expect((await sync('alternate', true)).status).toBe(200);
-    db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,NULL)').run('t', 'sensitive', '* * * * *', 'UTC', 1, State.waiting);
+    db.prepare('INSERT INTO tasks(id,prompt,schedule,zone,due,status,result) VALUES(?,?,?,?,?,?,NULL)').run('t', 'sensitive', '* * * * *', 'UTC', 1, State.waiting);
     expect((await tick()).paused).toBe(true);
     expect(mock.calls()).toBe(0);
     await sync('alternate', false);

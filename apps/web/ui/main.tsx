@@ -45,6 +45,7 @@ const brand = <strong><img src="/logo.png" alt="" /> LobsterAI</strong>;
 
 function App() {
   const [sidebar, toggleSidebar] = useState(() => !compact());
+  const [taskActive, setTaskActive] = useState(false);
   const [panel, setPanel] = useState(() => !compact() && localStorage.getItem('lobster.panel') !== 'closed');
   const [theme, setTheme] = useState(() => Object.values(Theme).find(v => v === localStorage.getItem('lobster.theme')) ?? Theme.system);
   const [copied, setCopied] = useState<number>();
@@ -365,7 +366,7 @@ function App() {
           })}>{t('fork')}</button>}
         </article>)}<div ref={end} /></section>
       <em>{error}</em>
-      {agent && <Collaboration request={request} busy={busy} active={!!stream} team={team} change={setTeam} notes={notes} />}
+      {agent && <Collaboration taskActive={taskActive} request={request} busy={busy} active={!!stream} team={team} change={setTeam} notes={notes} />}
       <form className="composer" onSubmit={e => { e.preventDefault(); if (!busy && draft.trim()) void run(submit); }}>
         <textarea ref={composer} placeholder={t('ask')} disabled={busy} maxLength={16000} value={draft}
           onKeyDown={e => {
@@ -387,7 +388,7 @@ function App() {
           : <button disabled={busy || !draft.trim()}><ArrowUp />{t('send')}</button>}</div>
       </form>
     </main>
-    {agent && <Console managed={!!owner} request={request} visible={panel} disabled={busy} close={() => dock(false)}
+    {agent && <Console onTaskActivity={setTaskActive} managed={!!owner} request={request} visible={panel} disabled={busy} close={() => dock(false)}
       reference={path => {
         if (busy) return;
         edit(value => value + (value ? ' ' : '') + '@' + JSON.stringify(path) + ' ');

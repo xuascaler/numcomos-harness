@@ -22,14 +22,15 @@ type Status = typeof State.running | typeof State.done | typeof State.failed | t
 export type Note = { role: Specialist; status: Status; text?: string };
 export function CollaborationEvent({ event }: { event: RunEvent }) {
   if (event.kind === Progress.approval) {
-    const { tool, decision }: { tool: string; decision: Decision } = JSON.parse(event.text);
-    return <div>{new Date(event.at).toLocaleTimeString()} · {tool} · {t(decision)}</div>;
+    const { tool, decision, approvalId }: { tool: string; decision: Decision; approvalId?: string } = JSON.parse(event.text);
+    return <div>{new Date(event.at).toLocaleTimeString()} · {tool} · {t(decision)} {approvalId && <small title={approvalId}>#{approvalId.slice(0, 8)}</small>}</div>;
   }
   const { role, status, text }: Note = JSON.parse(event.text);
   return <details><summary>{t(role)} · {t(status)}</summary>{text}</details>;
 }
 
-export function Collaboration({ request, team, change, busy, active, notes }: {
+export function Collaboration({ request, team, change, busy, active, notes, taskActive }: {
+  taskActive: boolean;
   request: Request; team: Specialist[]; change: (team: Specialist[]) => void;
   busy: boolean; active: boolean; notes: Note[];
 }) {
@@ -38,7 +39,7 @@ export function Collaboration({ request, team, change, busy, active, notes }: {
   const [error, warn] = useState(false);
   const [sending, send] = useState(false);
   const [revision, refresh] = useState(0);
-  const polling = watch || active || !!items.length;
+  const polling = watch || active || taskActive || !!items.length;
   useEffect(() => {
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;

@@ -2,15 +2,16 @@ import { join } from 'node:path';
 
 import { DshHostManager, type DshHostMcpServerSpec } from '../../../src/main/libs/dsh/dshHostManager';
 import { DshMcpTransport, DshOpsAction, DshPermissionPreset } from '../../../src/shared/dshEngine/hostConstants';
+import { mcpReceipts, type ToolReceipt } from './collaboration';
 import { extensions } from './extensions';
 import { Tool, Workspace } from './workspace';
 
 const provider = 'lobster-web';
-const Event = { message: 'assistant/message', stream: 'assistant-stream', event: 'event', end: 'turn/end', delta: 'text-delta' } as const;
+const Event = { result: 'tool/result', message: 'assistant/message', stream: 'assistant-stream', event: 'event', end: 'turn/end', delta: 'text-delta' } as const;
 type Frame = {
   type: string;
   frame?: { chunk?: { type: string; text?: string; delta?: string } };
-  event?: { type: string; data?: { usage?: { inputTokens: number; outputTokens: number }; reason?: { kind?: string; type?: string } } };
+  event?: { type: string; data?: ToolReceipt & { usage?: { inputTokens: number; outputTokens: number }; reason?: { kind?: string; type?: string } } };
 };
 export class TurnFailed extends Error {}
 export class TurnCancelled extends Error {}
@@ -34,6 +35,7 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
   const market = extensions(join(dir, 'extensions.sqlite'), servers,
     (process.env.MCP_ALLOWED_TOOLS || '').split(',').map(n => n.trim()).filter(Boolean),
     (specs, waitForServerName) => host.syncMcpServers(specs, { waitForServerName }));
+  const receipts = new Map<string, ReturnType<typeof mcpReceipts>>();
   const observers = new Map<string, ToolObserver>();
   const policies = new Map<string, Authorize>();
   const writes = new Map<string, Map<string, string>>();
@@ -47,6 +49,7 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
       return { kind: 'deny', reason: 'Tool request was not approved' };
     }
     if (toolName === Tool.write && callId) writes.get(sessionId)?.set(callId, JSON.stringify(args));
+    if (!allowed.has(toolName)) receipts.get(sessionId)?.sent(callId);
     observers.get(sessionId)?.(toolName);
     return { kind: 'allow' };
   });
@@ -104,6 +107,8 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
       }, AbortSignal.any([signal, controller.signal]));
       signal.throwIfAborted();
       dispatch();
+      const external = mcpReceipts();
+      receipts.set(sessionId, external);
       observers.set(sessionId, observe);
       writes.set(sessionId, new Map());
       if (authorize) policies.set(sessionId, authorize);
@@ -119,9 +124,13 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
             meter?.(usage.inputTokens, usage.outputTokens);
           }
         }
+        if (frame.type === Event.event && frame.event?.type === Event.result && frame.event.data) {
+          external.receive(frame.event.data);
+        }
         const chunk = frame.frame?.chunk;
         if (frame.type === Event.stream && chunk?.type === Event.delta) yield chunk.text ?? chunk.delta ?? '';
         if (frame.type === Event.event && frame.event?.type === Event.end) {
+          if (external.uncertain()) throw new Error('Unconfirmed MCP operation');
           const reason = frame.event.data?.reason;
           const kind = reason?.kind ?? reason?.type;
           if (kind === 'error') throw new TurnFailed('Turn failed');
@@ -134,6 +143,7 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
       writes.delete(sessionId);
       policies.delete(sessionId);
       observers.delete(sessionId);
+      receipts.delete(sessionId);
       controller.abort();
       signal.removeEventListener('abort', stop);
     }

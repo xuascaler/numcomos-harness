@@ -2,10 +2,24 @@ import { expect, test, vi } from 'vitest';
 
 import { Decision, type Run, Specialist, State } from '../contract';
 import type { Agent } from './agent';
-import { approvalQueue, consult, validTeam } from './collaboration';
+import { approvalQueue, consult, mcpReceipts, validTeam } from './collaboration';
 import { Tool } from './workspace';
 
 const run = { id: 'run', prompt: 'request', session: 'parent', taskId: null } as Run;
+
+test('MCP receipts must confirm each external call, including parallel calls', () => {
+  const receipts = mcpReceipts();
+  receipts.sent('a');
+  receipts.sent('b');
+  receipts.receive({ message: { toolCallId: 'b' } });
+  receipts.receive({ callId: 'wrong' });
+  expect(receipts.uncertain()).toBe(true);
+  receipts.receive({ message: { callId: 'a', isError: false } });
+  expect(receipts.uncertain()).toBe(false);
+  receipts.sent('c');
+  receipts.receive({ callId: 'c', isError: true });
+  expect(receipts.uncertain()).toBe(true);
+});
 
 test('approval is bound to one run, single use, denied on expiry and revoked on cancel', async () => {
   vi.useFakeTimers();
@@ -27,7 +41,7 @@ test('approval is bound to one run, single use, denied on expiry and revoked on 
     const timeout = ask();
     vi.advanceTimersByTime(60000);
     expect(await timeout).toBe(false);
-    expect(record).toHaveBeenLastCalledWith(run.id, Tool.write, Decision.timeout);
+    expect(record).toHaveBeenLastCalledWith(run.id, Tool.write, Decision.timeout, expect.any(String));
     const stopped = ask();
     controller.abort();
     expect(await stopped).toBe(false);

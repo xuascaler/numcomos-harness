@@ -78,6 +78,10 @@ export async function manageProvider(tx: Tx, settings: Settings, actor: string, 
   const old = data.id === undefined ? undefined : await findProvider(tx, data);
   if (data.id !== undefined && !old) return { status: 409 };
   const id = old?.id ?? randomUUID();
+  if (old && (action === Catalog.save || action === Catalog.remove) &&
+    (await tx`SELECT 1 FROM lobster_changes WHERE resolved IS NULL AND intent->>'provider'=${id} LIMIT 1`).length) {
+    return { status: 409 };
+  }
   if (action === Catalog.remove) {
     if (!old) return { status: 400 };
     if ((await tx`SELECT 1 FROM lobster_runtimes WHERE provider_id=${id} LIMIT 1`).length) return { status: 409 };
@@ -89,8 +93,7 @@ export async function manageProvider(tx: Tx, settings: Settings, actor: string, 
     if (action === Catalog.discover || action === Catalog.test) {
       const model = action === Catalog.test ? modelList(data.models)[0] : undefined;
       await audit(tx, actor, action, id);
-      try { return { status: 200, models: await probe(endpoint, secret, model) }; }
-      catch { return { status: 502 }; }
+      return { status: 200, runProbe: () => probe(endpoint, secret, model) };
     }
     if (action !== Catalog.save || typeof name !== 'string' || !name.trim() || name.length > 80) return { status: 400 };
     const models = modelList(data.models);

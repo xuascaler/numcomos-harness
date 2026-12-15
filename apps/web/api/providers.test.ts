@@ -22,7 +22,7 @@ test('provider secrets are bound to the profile and endpoint with randomized enc
 test('model list maps to the default and allowlist in one Secret patch', () => {
   for (const ids of [[], [''], ['a,b'], ['x\ny'], [1], Array(51).fill('a')]) expect(() => modelList(ids)).toThrow();
   const models = modelList(['main','main','other']);
-  expect(settingsPatch('alice', { action: Ops.provider, endpoint, key: 'private', models }).data)
+  expect(settingsPatch('alice', { action: Ops.provider, endpoint, key: 'private', models }, 'operation-id').data)
     .toMatchObject({ data: { MODEL: Buffer.from('main').toString('base64'), MODEL_ALLOWLIST: Buffer.from('other').toString('base64') } });
 });
 
