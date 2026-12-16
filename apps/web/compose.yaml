@@ -1,0 +1,25 @@
+services:
+  lobster-api:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+      target: backend
+    environment:
+      WEB_TOKEN: ${WEB_TOKEN:?}
+      MODEL_ENDPOINT: ${MODEL_ENDPOINT:?}
+      MODEL_API_KEY: ${MODEL_API_KEY:?}
+      MODEL: ${MODEL:?}
+      MCP_SERVERS: ${MCP_SERVERS:-[]}
+      MCP_ALLOWED_TOOLS: ${MCP_ALLOWED_TOOLS:-}
+    stop_grace_period: 200s
+    volumes:
+      - history:/data
+  lobster-web:
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+      target: frontend
+    depends_on: [lobster-api]
+    ports: ["127.0.0.1:8080:8080"]
+volumes:
+  history: {}

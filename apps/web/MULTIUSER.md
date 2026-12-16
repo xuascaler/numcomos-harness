@@ -1,0 +1,251 @@
+# 多用户 Web 服务端
+
+本指南使用独立的 Compose 项目或 Kubernetes 命名空间。单用户模式仍按 [README](README.md) 部署。以下命令使用 Bash、Node 24.15 以上的 24.x 版本，从仓库根目录进入 Web 包后执行。
+
+## 1. 创建用户
+
+```sh
+cd apps/web
+npm ci
+node deploy/platform.ts init alice bob
+```
+
+用户 ID 以小写字母开头，只能包含小写字母和数字，最长 31 个字符。初始化不会覆盖已有 private 目录。新增用户使用 `node deploy/platform.ts add carol`，配置其模型后重新生成清单、更新 Secret 并重启管理和调度服务。不要复用已分配的用户 ID 或持久卷。
+
+| 私有文件 | 用途 |
+| --- | --- |
+| private/alice.login | 仅交给 Alice 的登录令牌，浏览器中输入此值 |
+| private/lobster-u-alice.env | Alice 的运行时内部令牌、模型和 MCP 配置 |
+| private/platform.env | 用户 ID、登录令牌摘要、运行时内部凭据、数据库连接和可选 IDLE_SECONDS |
+| private/database.env | 本地 Compose 的 PostgreSQL 初始化密码 |
+
+分别填写每个用户的 MODEL、MODEL_API_KEY、MODEL_ENDPOINT，地址需包含 /chat/completions。MCP_SERVERS 和 MCP_ALLOWED_TOOLS 见单用户说明。保留自动生成的 WEB_TOKEN，仅供管理服务访问该运行时。支持独立随机令牌和可选的企业 OIDC 单点登录。浏览器只在内存中保存手动输入的令牌。管理中心的账号变更保存在 PostgreSQL，重启不会覆盖。
+
+### 预留账号与管理员
+
+新建配置默认首个账号为管理员。已有部署首次升级前，在 private/platform.env 设置 `PLATFORM_ADMINS=alice`，多个 ID 用英文逗号分隔。若需线上开通用户，先用 add 生成全新的账号和资源，在首次启动这些资源前设置 `RESERVED_RUNTIMES=slot1,slot2`，不要分发这些预留账号的 .login 文件。以上字段和 PLATFORM_USERS 的登录摘要仅在首次写入对应账号时使用。升级时同步更新控制、调度和运行时镜像。备份并保护 PostgreSQL，丢失数据库会导致凭据和权限重新从初始化配置导入。
+
+管理员登录后进入「管理中心 → 用户管理」。展开预留账号，填写名称、勾选启用、保存，然后签发一次性展示的随机令牌，或填写企业身份。普通账号不能管理用户或发布技能。管理员不能停用自己或取消自己的管理权限。修改自己的绑定或令牌后关闭窗口并重新登录。保留至少一个可用的应急管理员。
+
+- 客户端每分钟发送一次心跳，最近两分钟有请求的用户显示为在线。点击刷新更新列表。浏览器休眠会影响此状态。
+- 保存账号会清除此账号的企业会话。签发新令牌会替换旧令牌并注销企业会话。撤销令牌与会话后仍可用已绑定的企业身份重新登录。停用会同时清除令牌并阻止后续登录和新调度，重新启用不会恢复旧令牌。已受理的请求可能继续执行。Kubernetes 调度器会将停用账号的运行时缩到零，Compose 保留容器。
+- 不要将曾使用的运行时转交给另一个人。改名、解绑和停用都不会清除工作区和历史。容量用完后通过 add 和部署流程补充新资源。
+
+### 企业 SSO
+
+在企业身份提供商创建机密 Web 应用，启用授权码、PKCE S256、OIDC discovery 和签名 ID Token。登记精确回调地址 `https://ai.example.com/api/auth/callback`。在 private/platform.env 设置以下字段，更新管理和调度服务的 Secret 并重启。公网入口必须启用 HTTPS，反向代理保留 Origin、Cookie 和 Set-Cookie，不记录回调查询参数。
+
+```dotenv
+PUBLIC_ORIGIN=https://ai.example.com
+OIDC_ISSUER=https://id.example.com/realms/company
+OIDC_CLIENT_ID=lobster-web
+OIDC_CLIENT_SECRET=replace-with-client-secret
+```
+
+管理员为账号绑定该应用返回的精确 sub。系统按 issuer 和 sub 匹配，不按邮箱自动创建或匹配用户。浏览器点击「企业单点登录」。授权流程有效期五分钟且仅能使用一次。会话 Cookie 有效期八小时，退出仅清除本平台会话。要强制某个用户只用企业身份，绑定并验证成功后由另一管理员撤销该用户的令牌。企业目录停用用户时应同步在管理中心停用，不提供 SCIM 自动同步。
+
+### 协作、会话分叉和工具审批
+
+登录工作台后可选择只读协作角色、从任意已完成的回答分叉并处理待审批工具，详见[工作台说明](README.md#多-agent-协作与分叉)。每个账号在自己的运行时中处理审批，管理后台不提供跨用户审批。分支和协作角色共用该账号工作区。角色调用计入模型用量。
+
+升级时同步更新 Web 和用户运行时。**现有定时任务的写文件和 MCP 调用默认也需人工审批**。无人值守的任务请先核对必要权限，按用户在运行时 Secret 设置 SCHEDULED_AUTO_APPROVE 并重启对应 Pod，未列出的工具仍需审批。
+
+### MCP 市场与个人 Skills
+
+在每个用户的运行时 Secret 中配置 MCP_SERVERS 和 MCP_ALLOWED_TOOLS，按[扩展安装中心说明](README.md#扩展安装中心)声明可选服务并更新对应的 Pod。管理服务沿用账号鉴权、唤醒及路由机制。工作台「扩展」可浏览和管理该运行时的 MCP 与个人技能，也可直接选择下方的共享版本。用户无法从浏览器指定 MCP 命令、密钥或外部服务地址。
+
+个人技能和 MCP 安装记录位于各自 PVC 的 /data/extensions.sqlite，共享技能仍由控制数据库管理。重新分配账号或恢复卷时，请核对个人指令和已启用的服务。个人安装与共享安装独立，下架共享版本不会删除用户自行导入的副本。
+
+### 共享 Skills
+
+管理员在「管理中心 → 共享 Skills」发布小写英文标识、三段数字版本和 Markdown 指令。版本发布后不可覆盖。用户查看内容后选择使用、切换版本或卸载。全员下架会移除所有对应安装。每版最多 8192 个字符，每人最多 16 项，安装结果序列化后最多 32768 个字符。
+
+管理服务在转发和调度前同步已安装版本。DSH 在后续轮次的系统提示中加载指令，执行快照记录标识、版本和 SHA-256 摘要。已开始的轮次保留原上下文。发布前应审查指令，避免敏感信息或不可信操作。当前仅支持文本指令，不分发脚本、依赖包或额外工具权限。
+
+private 已被 Git 和镜像构建上下文排除。将它保存在受控路径并加密备份。不要把目录、环境变量或展开后的 Compose 配置发给普通用户。使用 WSL 的 Windows 挂载目录时还应检查 Windows 文件权限。
+
+## 2. 用 Compose 启动
+
+```sh
+node deploy/platform.ts compose > compose.multi.yaml
+docker compose -p lobster-multi -f compose.multi.yaml up -d --build
+docker compose -p lobster-multi -f compose.multi.yaml ps
+```
+
+打开 http://127.0.0.1:8080 ，使用各自的登录令牌。避免与单用户模式同时占用该端口。Compose 中每个用户独占一个常驻容器和卷，只有 Nginx 端口映射到宿主机。PostgreSQL 17 使用独立命名卷。首次启动需等待模型和 MCP 初始化。停止时使用 `docker compose -p lobster-multi -f compose.multi.yaml down`，不要附加删除卷的选项。
+
+## 3. 部署到 Kubernetes
+
+准备独立命名空间、默认块存储类、支持 NetworkPolicy 的网络插件、镜像拉取权限和可从管理 Pod 访问的 PostgreSQL。将 private/platform.env 的 DATABASE_URL 替换为该数据库的连接串。使用独立数据库账号，允许在目标 schema 建表、建索引和读写。不要沿用 Compose 的本地 database 主机名。多用户清单不在集群内安装数据库。
+
+```sh
+export IMAGE_PREFIX=registry.example.com/team
+export IMAGE_TAG=2.0.0
+export NS=lobster-multi
+
+for pair in backend:api frontend:web control:control; do
+  target=${pair%:*}
+  image="$IMAGE_PREFIX/lobster-${pair#*:}:$IMAGE_TAG"
+  docker build --platform linux/amd64 -f Dockerfile --target "$target" -t "$image" ../..
+  docker push "$image"
+done
+
+node deploy/platform.ts cluster > cluster.multi.yaml
+kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+for file in private/platform.env private/lobster-u-*.env; do
+  name=$(basename "$file" .env)
+  if [ "$name" = platform ]; then name=lobster-platform; fi
+  kubectl -n "$NS" create secret generic "$name" --from-env-file="$file" \
+    --dry-run=client -o yaml | kubectl apply -f -
+done
+kubectl -n "$NS" apply -f cluster.multi.yaml
+kubectl -n "$NS" rollout status deployment/lobster-api
+kubectl -n "$NS" rollout status deployment/lobster-scheduler
+kubectl -n "$NS" rollout status deployment/lobster-web
+kubectl -n "$NS" port-forward service/lobster-web 8080:80
+```
+
+不要复用旧单用户命名空间中的 lobster-api。模型、令牌和 MCP 配置保存在 Secret，变更后对应 Deployment 需要滚动重启。对外提供服务时只暴露 lobster-web，通过 HTTPS Ingress 访问，关闭流式响应缓冲并设置至少 330 秒读取超时。集群内部使用 HTTP，应限制命名空间访问，按需使用服务网格加密。建议发布不可变镜像标签。
+
+## 4. 调度、休眠与恢复
+
+- **管理服务 lobster-api** 根据 Bearer 凭据在服务端确定用户。GET /api/identity 返回当前用户 ID。客户端提供的用户头不会传给运行时。管理服务用单独的凭据和当前启动编号转发请求，保留流式响应、幂等键及执行 ID。
+- **独立调度服务 lobster-scheduler** 每两秒检查用户运行时。PostgreSQL 的 lobster_runtimes 保存用户运行时的启动编号、活动时间、下次到期时间和休眠状态。代理、调度和管理员操作共用按账号领取的 PostgreSQL 租约。短事务负责领取和核验，扩缩容、就绪等待和控制请求均在事务外执行。调度跳过已领取的账号，重复请求等待已有唤醒。操作租约有效期 45 秒，每 10 秒续租，过期后可接管。回写时检查操作编号、账号启用状态和原启动编号。控制服务故障期间已在执行的任务可继续，恢复后按第一阶段规则合并补跑。
+- **用户运行时 lobster-u-用户ID** 独占 DSH、工作区、模型与 MCP 配置以及 /data 上的 SQLite。定时规则、执行记录和会话仍以各自的 SQLite 为准。受管模式关闭本地定时器，收到调度服务的内部请求后在本地事务中领取到期任务，沿用第一阶段去重和恢复机制。每个用户最多一个写入实例。
+- **Kubernetes 休眠** 默认 1800 秒无活动后缩到零，可在 platform.env 设置 IDLE_SECONDS，最小值 60。活跃请求、执行中、取消中、待核对或一分钟内到期的任务都会阻止休眠。用户请求和下次执行前约 30 秒可触发唤醒，冷启动较慢时任务可能延迟。新实例必须返回匹配的用户和新的启动编号。运行时只支持已纳入 Web 执行记录的任务，不能跟踪脱离 Agent 独立运行的外部进程。
+- **观察与休眠** 审批列表默认仅观察。执行历史、执行事件和 Agent 状态的后台轮询采用 `X-Lobster-Observe: 1`。这些 GET 请求不续期活跃时间、不触发扩容，也不占用代理请求租约。休眠期间返回上次采样时间戳 `X-Lobster-Sampled-At`，工作台保留已加载的执行记录并显示采样时间，点击“唤醒并刷新”才主动启动。页面隐藏时暂停观察轮询，回到前台立即刷新。真实执行、待审批、待核对状态仍由运行时保护。
+- **任务与模型并发** 在每个账号的运行时 Secret 分别设置 `TASK_CONCURRENCY` 和 `MODEL_CONCURRENCY`。默认值为 3 和 4。详见[任务设置](README.md#定时任务)。这些额度作用于单个账号运行时，同一供应商跨多个 Pod 的总并发由部署方分配。
+- **并发唤醒** 管理服务与调度器在 PostgreSQL 中共享启动名额。在 `private/platform.env` 设置 `MAX_CONCURRENT_STARTS`，默认 4，取正整数。所有控制实例应使用同一配置。已就绪账号无需领取启动名额。名额等待与启动就绪分别最多等待 120 秒，按集群容量调整并发和入口超时。
+- **权限边界** 由管理员生成每个用户的 Deployment、Service、PVC 和入站 NetworkPolicy。控制服务默认只能修改清单中明确列出的 Deployment 的 scale 子资源。用户 Pod 不挂载 Kubernetes API 令牌。普通请求无法创建任意镜像、路径或 Pod。不要把控制服务的 ServiceAccount 授予用户 Pod。
+
+## 5. 验证与迁移
+
+先用两个账号写入同名文件，检查各自文件内容、历史和任务。随后创建每分钟任务，关闭浏览器，重新登录确认只执行一轮。集群中可观察 Deployment 副本数和下一次登录后的会话恢复。诊断时检查调度服务日志与 PostgreSQL 的 last_active、next_due、sleeping 和 generation 字段，时间戳单位为毫秒。
+
+```sh
+npm run build
+npm test
+# 仅指向独立的测试数据库。测试会创建表和临时记录。
+TEST_DATABASE_URL=postgres://user:password@localhost/test npm test
+```
+
+单用户数据不会自动迁移。迁移前停写并备份整个 /data，只将备份恢复到一个明确归属的用户卷，核对文件所有者、模型及待核对任务，再开放访问。不要把同一份带有凭据和历史记录的数据复制给多个用户。应分别备份控制数据库、各用户卷和 Secret。
+
+## 6. 企业运维后台
+
+登录页输入管理员令牌并选择「进入管理后台」。企业 SSO 从 https://ai.example.com/#admin 进入登录页。也可在对话页选择「管理中心 → 企业运维」。独立入口只访问控制服务，无需启动管理员自己的 DSH。
+
+升级前备份控制数据库和用户卷。在维护窗口内停止旧调度器，同步更新运行时、管理服务、调度器和前端，避免旧版本遗漏暂停策略。启动时自动迁移 PostgreSQL 和 SQLite。基础监控沿用原有 RBAC。可选的部署设置需要第 7 节中的额外权限。
+
+| 功能 | 操作与限制 |
+| --- | --- |
+| 运行环境 | 按名称或 ID 筛选，查看在线用户、心跳、待核对次数、执行完成率、文件交付率、审批拒绝和超时次数、定时任务数、最近 10 次执行、工具调用、当前模型并发和排队数。观察请求计数为累计总数和休眠期间由控制服务响应的次数。后台不返回对话正文、工具参数或模型密钥。 |
+| 暂停与恢复 | 暂停该用户后续定时派发。手动执行和进行中的任务不受影响。恢复时沿用原有过期合并规则。 |
+| 容器管理 | Kubernetes 模式可休眠、唤醒和重启。休眠后访问或临近定时派发时会自动唤醒。Compose 页面不开放副本操作。 |
+| 资源 | CPU 核数和内存来自 cgroup v2，卷空间来自工作区所在文件系统，共享卷可能显示整个文件系统容量。缺失数据以横线表示。超过限额 90% 时页面提示。可按第 7 节调整 CPU 和内存上限，卷配额由存储系统配置。 |
+| 模型用量 | 按账号和供应商汇总最近 24 小时获准的执行轮次、排队取消或超时次数、总等待时间。单轮可能包含多次模型调用。Token 与调用次数按 DSH assistant/message 上报，普通对话和 /v1 网关只计入额度与等待统计。价格按当前单价估算，不区分缓存折扣。 |
+| 审计日志 | PostgreSQL lobster_audit 记录网页登录、SSO 会话退出、账号变更、技能操作、运维操作的操作者、时间和对象，页面显示最近 100 条。令牌退出仅清理浏览器内存。近期工具调用来自用户执行记录，删除会话会清除对应明细。 |
+
+页面每 15 秒刷新。运行时采样缓存 10 秒，超过 30 秒没有心跳时会标记过期。休眠时保留上次采样。比率和用量只统计有近期心跳的启用账号，时间窗口为最近 24 小时开始的执行。执行完成率为完成次数除以完成与失败次数之和。文件交付率为已核验次数除以已核验与缺失次数之和，未配置、待核对和等待中的执行不进入分母。历史审计与用量未自动过期，请按组织要求归档和清理。
+
+休眠或重启要求运行时可响应且没有活动请求、运行中或待核对的执行。未暂停调度且一分钟内有任务到期时也会拒绝操作。代理请求在就绪后登记，连接存续期间每 60 秒续租，关闭时释放，异常断开后最长 200 秒过期。重启交给容器监管器拉起，操作成功表示已接受请求，请等待新的心跳。
+
+### 配置可选模型
+
+在用户运行时的 private/lobster-u-ID.env 或对应 Secret 中设置，更新后重启该用户运行时。示例单价为每百万 Token 的美元价格。
+
+```dotenv
+MODEL=primary
+MODEL_ALLOWLIST=secondary,fast
+MODEL_PRICING={"primary":{"input":1,"output":2},"secondary":{"input":0.5,"output":1}}
+```
+
+候选模型共用此用户的 MODEL_ENDPOINT 和 MODEL_API_KEY。管理员展开账号后选择模型并点击「设置模型」，后续派发和对话会使用新模型。历史快照保持不变。移除候选模型前先切换回部署默认值。默认密钥由部署环境管理。可选的在线覆盖见第 7 节。
+
+## 7. 可选的 Kubernetes 部署设置
+
+默认关闭。仅在专用命名空间启用，并限制谁能访问管理服务。将下列配置写入 private/platform.env，重新生成并应用第 3 节的清单、Secret，重启管理与调度服务。只需要配额功能时省略 ADMIN_MODEL_ENDPOINTS。
+
+```dotenv
+K8S_ADMIN_SETTINGS=true
+ADMIN_MODEL_ENDPOINTS=https://model.example.com/v1/chat/completions
+```
+
+- 生成器为管理 API 分配独立的 lobster-operator 身份，允许 patch 已列出的用户 Deployment 和 scale 子资源。配置模型地址后还允许 patch 专用的 lobster-u-ID-model Secret。调度器仍只能修改 scale。应用只发送固定字段，Kubernetes RBAC 本身不限制 patch 的字段，请评估授予 Deployment 修改权限的风险。关闭功能时切回原身份并移除旧的 RoleBinding、Role 和 ServiceAccount，普通 apply 不会自动清理旧对象。
+- 进入「企业运维 → 运行环境」，先休眠目标环境，再展开「部署设置」。可设置 CPU 500 至 16000 毫核、内存 768 至 65536 MiB。仅改变 limits，保持 requests 和 PVC 不变。若模板调整过 requests，需保证上限满足集群约束。
+- 多个模型服务地址使用英文逗号分隔，要求完整的 HTTPS 地址，以 /chat/completions 结尾，不含用户信息、查询参数或片段。运行环境中的手动修改每次都要提交新密钥，会解除供应商关联并恢复部署的模型列表。恢复部署凭据会清除模型覆盖值及供应商统计标识。管理接口和审计不返回或记录密钥。确保 HTTPS 入口、Secret 静态加密及日志脱敏已配置。
+- 唤醒后检查上报的资源及实际对话。面板记录最近一次在线提交的配置，手动重发 Deployment 清单可能覆盖在线调整，请同步维护部署配置。变更失败时先核对集群实际值再重试。
+
+### 中断的配置变更
+
+管理后台给分配供应商、更新地址和密钥、恢复部署凭据、设置配额生成唯一的 `operationId`。调用 `POST /api/admin/operations` 的客户端也应提供小写 UUID，未提供时服务器会生成。重复编号返回 409，不再次下发。控制服务先提交 `lobster_changes` 中的目标版本、配置摘要和审计意图，再在事务外调用 Kubernetes。变更记录不含密钥。未完成分配期间，目标供应商版本不能修改或删除。
+
+明确被拒绝的更新会记录为未生效。通信中断、回写失败或下发超过 30 秒没有确认时，后台显示待核对，重启后保留。此时禁止自动和手动唤醒、代理请求和后续配置覆盖。
+
+1. 在「企业运维 → 运行环境」展开对应账号，记录操作编号和目标配置。确认没有仍在处理的 Kubernetes 请求。
+2. 由有权限的运维人员对照目标资源的 `lobster-change` 标签与实际配置。配额使用 Deployment 的 `spec.template.metadata.labels`，模型配置使用专属 Secret 的 `metadata.labels`。控制服务无需新增读取 Secret 的权限。以下命令仅打印编号。
+
+```bash
+kubectl -n "$NS" get deployment "lobster-u-$ACCOUNT" -o jsonpath='{.spec.template.metadata.labels.lobster-change}'
+kubectl -n "$NS" get secret "lobster-u-$ACCOUNT-model" -o jsonpath='{.metadata.labels.lobster-change}'
+```
+
+3. 若编号和目标配置一致，选择「确认已生效」同步数据库。确认仍是原配置时，选择「确认未生效」保留旧值。两种确认只修改数据库并写审计，不发送补偿请求。单凭标签缺失无法确定结果，请先核对集群变更记录，状态不明时保持暂停。
+
+### 模型供应商管理
+
+如需跨账号复用配置，在上节配置基础上为 private/platform.env 添加 PROVIDER_VAULT_KEY。可用以下命令生成 32 字节随机密钥并追加一次，已有此项时不要覆盖。
+
+```bash
+grep -q '^PROVIDER_VAULT_KEY=' private/platform.env || node -e "console.log('PROVIDER_VAULT_KEY='+require('node:crypto').randomBytes(32).toString('hex'))" >> private/platform.env
+```
+
+所有控制服务副本使用相同密钥，保存在平台 Secret 中，勿写入用户环境或版本库。更新 Secret 并重启控制服务。PostgreSQL 使用 AES-256-GCM 保存供应商密钥密文，绑定供应商 ID 和地址。请单独备份加密密钥，丢失或替换后需为每个供应商重新填写 API 密钥。
+
+1. 通过 /#admin 进入企业运维，打开「模型供应商」，新增名称、白名单地址和 API 密钥。编辑时密钥留空表示沿用，改变地址必须重填。
+2. 填写最多 50 个模型 ID，首个是默认模型。获取模型列表会请求同一服务的 /models，最多展示 500 个候选。也可手工输入。测试默认模型会发送一条短消息，可能产生费用。仅支持 OpenAI Chat Completions 兼容服务。
+3. 先在「运行环境」休眠目标账号，再在供应商下分配。系统将 MODEL_ENDPOINT、MODEL_API_KEY、MODEL、MODEL_ALLOWLIST 和 MODEL_PROVIDER_ID 一次写入用户专属 Secret，清空原模型选择。唤醒后对话和定时任务使用新配置。分配会覆盖该账号的旧配置。
+4. 每次保存生成新版本，不自动更改已分配的账号。轮换密钥时逐个重新分配并验证，再撤销旧密钥。移出白名单不会撤销已经下发的密钥。删除前需将使用中的账号改派或恢复默认值。数据库与 Kubernetes 无跨系统事务，调用中断时请核对实际 Secret 与后台记录。
+
+### Webhook 告警
+
+可选设置 private/platform.env 中的 ALERT_WEBHOOK_URL 为组织内部的 HTTPS 接收地址，更新 Secret 并重启控制服务。调度器每 30 秒检查一次。启动后两分钟内忽略心跳告警。触发条件包含超过一分钟没有心跳、待核对执行、近 24 小时失败记录、指定文件缺失（`deliveryMissing`）、审批拒绝（`approvalDenied`）、审批超时（`approvalTimeout`）及 CPU、内存或卷空间占用超过 90%。相同告警每 30 分钟最多提醒一次，条件解除、账号停用或休眠后发送 resolved。失败会重试，接收方应能处理重复事件。调度器自身中断需要集群侧独立监控。
+
+```json
+{"owner":"alice","status":"firing","reasons":["memory","review"],"at":1797206400000}
+```
+
+## 8. 自动备份与隔离恢复
+
+适用于独立命名空间、PostgreSQL 17 和支持卷快照的 Velero 部署。脚本生成清单，应用后才启动计划。备份包含数据库、用户文件和 Secret，使用加密的备份存储并限制访问。卷快照和数据库导出在不同时间执行，无法保证跨卷事务一致性。重要迁移前应另行停写并制作一致备份。
+
+```sh
+export NS=lobster-multi VELERO_NAMESPACE=velero
+node deploy/recovery.ts schedule | kubectl apply -f -
+kubectl -n "$NS" get cronjob lobster-dump
+kubectl -n "$VELERO_NAMESPACE" get schedules.velero.io
+```
+
+每天 UTC 01:00 用 pg_dump 导出控制数据库，跳过会话、临时登录状态和在途请求。文件和 SHA-256 校验值写入 lobster-dumps 卷，成功后清理超过 7 天的旧文件。默认卷容量 10 GiB。UTC 02:00 由 Velero 备份 PVC、PV 和 Secret，保留 14 天。检查 CronJob 日志中的文件名和 Velero 备份状态、实际快照数量。数据库导出失败时，较晚的卷快照可能只有前几天的导出。
+
+恢复使用全新的隔离命名空间和空数据库，先确认目标集群与存储类。以下名称和时间替换成实际备份记录。先恢复存储与 Secret，再执行数据库恢复任务，期间保持业务服务关闭。
+
+```sh
+export RESTORE_NS=lobster-drill BACKUP_NAME=lobster-lobster-multi-20261214020000
+kubectl create namespace "$RESTORE_NS"
+node deploy/recovery.ts volumes | kubectl create -f -
+kubectl -n "$VELERO_NAMESPACE" get restores.velero.io
+kubectl -n "$RESTORE_NS" get pvc
+```
+
+等待 Velero 完成并核对所有卷。将新数据库的连接串写入受保护的 private/restore.env，仅含 DATABASE_URL 一行。恢复任务拒绝已有业务表的数据库，校验失败时不执行导入。
+
+```sh
+export DUMP_FILE=platform-20261214T010000Z.dump
+kubectl -n "$RESTORE_NS" create secret generic lobster-restore-db --from-env-file=private/restore.env
+node deploy/recovery.ts database | kubectl create -f -
+kubectl -n "$RESTORE_NS" wait --for=condition=complete job/lobster-restore --timeout=1800s
+kubectl -n "$RESTORE_NS" logs job/lobster-restore
+```
+
+恢复后定时派发默认暂停。存在未确认配置的账号保留原启动编号和休眠标记，启动前保持这些 Deployment 为零副本，按恢复环境实际配置逐项核对。启动前**必须替换恢复出的 lobster-platform 中的原 DATABASE_URL**，并核对 OIDC、告警、模型、MCP 与令牌配置，避免连接到生产服务。确认备份后撤销的账号和凭据没有重新生效。重新生成目标环境的部署清单，在隔离网络核对每个工作区、任务记录和外部操作结果，最后逐个恢复调度。恢复演练期间不要同时启用原环境和演练环境的任务。

@@ -1,0 +1,76 @@
+* { box-sizing:border-box }
+body { margin:0; color:#242329; font:16px/1.65 system-ui,sans-serif }
+#root { display:flex; height:100dvh }
+aside,main,.login { display:flex; flex-direction:column; gap:12px; padding:22px; min-width:0 }
+aside { width:260px; background:#f6f6f7 }
+strong { display:flex; align-items:center; font-size:22px; gap:10px; margin-bottom:18px }
+img { width:36px }
+nav,section,main,textarea { flex:1; min-height:0 }
+section,nav { overflow:auto }
+main { max-width:880px; margin:auto; height:100% }
+main>button { align-self:end }
+button,input,textarea { font:inherit; border:0; padding:10px 14px; border-radius:12px; min-width:0 }
+button { cursor:pointer; background:#eeeef0; white-space:nowrap }
+button:hover,button[aria-current=true] { background:#e4e4e7 }
+button:disabled { cursor:default; opacity:.65 }
+nav button { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; text-align:left; background:none }
+form,input { border:1px solid #ddd; border-radius:20px }
+form { display:flex; padding:10px; align-items:center; box-shadow:0 6px 28px #00000009 }
+form button,aside>button:first-of-type { background:#cb402c; color:white }
+.login { width:min(95%,380px); margin:auto; align-items:stretch; padding:36px }
+article { margin:24px 0; white-space:pre-wrap; overflow-wrap:anywhere }
+small,b { font-size:14px; color:#686872 }
+textarea { resize:none }
+dialog { width:min(640px,96vw); border:0; border-radius:18px; color:inherit }
+dialog::backdrop { background:#1116 }
+fieldset { border:0; min-width:0 }
+.runs { padding:0 10px; overflow-wrap:anywhere }
+.runs article { margin:12px 0; padding:12px 0; border-top:1px solid #ddd }
+.timeline { background:#f6f6f7; border-radius:10px; padding:12px; max-height:40vh; overflow:auto }
+dialog input,dialog textarea { display:block; background:#f4f4f6; width:100%; margin:8px 0 }
+dialog button { margin:3px; max-width:100%; overflow:hidden; text-overflow:ellipsis }
+em { color:#bb3124; font-style:normal }
+h1 { margin:30vh auto 0; text-align:center; font-size:28px }
+@media(max-width:680px){
+  #root { flex-direction:column }
+  aside { width:100%; flex-direction:row; padding:8px; gap:6px }
+  aside strong,small { display:none }
+  nav { display:flex; overflow-x:auto }
+  nav button { min-width:110px }
+  main { width:100%; padding:12px }
+}
+.center details { border-top:1px solid #ddd; padding:12px 0; overflow-wrap:anywhere }
+.center summary { cursor:pointer }
+.center form { display:block; margin:10px 0 }
+.center input[type=checkbox] { display:inline; width:auto; margin:0 6px }
+.center .end { float:right }
+.center p { overflow-wrap:anywhere; background:#f6f6f7; position:sticky; top:0 }
+.entry { margin:auto; width:min(95%,400px); text-align:center }
+.enterprise { width:min(1040px,96vw); max-height:92dvh }
+.ops { padding:0; overflow-x:auto }
+.ops .bar,.ops .readings { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:12px 0 }
+.ops .bar input { flex:1; min-width:130px }
+.ops .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(126px,1fr)); gap:8px; margin:12px 0 }
+.ops .cards>div,.ops .readings span { padding:10px 14px; background:#f4f4f6; border-radius:12px }
+.ops .cards>div { font-size:24px; font-weight:600 }
+.ops details { margin-top:8px }
+.ops summary { font-weight:600 }
+.ops select { font:inherit; max-width:65%; padding:8px; border:1px solid #ddd; border-radius:10px }
+.ops table { width:100%; border-collapse:collapse; text-align:left }
+.ops th,.ops td { padding:10px; border-bottom:1px solid #eee; overflow-wrap:anywhere; min-width:90px }
+.ops output { color:#9e392a }
+main.standalone { max-width:1100px; display:block; overflow:auto }
+.standalone dialog.center { position:static; width:100%; max-height:none; padding:10px 0; margin:0 }
+.standalone>div { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.standalone strong { margin:0 auto 0 0 }
+.file-row,.chat-actions { display:flex; align-items:center; gap:4px }
+.file-row button:first-child { flex:1; text-align:left }
+.chat-actions { justify-content:flex-end }
+.search { padding:3px; background:white }
+.search input { width:100%; border:none; padding:6px; background:none }
+.search button { padding:4px 9px; color:inherit; background:none }
+.ops .providers { padding:0; min-width:0 }
+.providers small,.providers label { display:block; margin:10px 0; overflow-wrap:anywhere }
+.providers label input:not([type=checkbox]),.ops .providers label select { display:block; margin-top:4px; width:100%; max-width:100% }
+.providers .choices { max-height:180px; overflow:auto; padding:0 8px; background:#f4f4f6; border-radius:10px }
+.providers .bar button:not(:first-child) { color:inherit; background:#f4f4f6 }
