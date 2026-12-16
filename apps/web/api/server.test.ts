@@ -6,12 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 
-import { Action, Decision, Extension, ExtensionAction, Progress, Role, Route, Specialist, State } from '../contract';
+import { Action, Decision, Extension, ExtensionAction, GuidanceState, Office, Progress, Role, Route, Specialist, State } from '../contract';
+import { Palette, PluginAction, revisionKey } from '../uiPlugins';
 import { type Agent, TurnCancelled } from './agent';
 import { extensions } from './extensions';
+import { officeBytes } from './office';
 import { createBackend } from './server';
 import { Workspace } from './workspace';
 
@@ -71,18 +74,30 @@ async function withAgent(confirmCancel = true, owner?: string, approval = false)
   let stopped = false;
   const market = extensions(':memory:', [], [], async () => ({}));
   const prompts: string[] = [];
+  const steers: string[] = [];
+  const previewTools: boolean[] = [];
   const agent: Agent = {
     market,
     models: [config.model, 'alternate'], files: new Workspace(dir), mcp: [], instructions: '', syncSkills: () => {},
     snapshot: { version: 'test', tools: [], skills: undefined },
     create: async () => 'native', ready: () => true, close: async () => market.close(), remove: async () => ({}),
     cancel: async () => { stopped = true; release(); return { accepted: true }; },
-    async *run(_native, prompt, _signal, _request, dispatch, accept, observe, _context, _model, meter, authorize) {
+    async *run(_native, prompt, _signal, _request, dispatch, accept, observe, _context, _model, meter, authorize, readOnly, options) {
       prompts.push(prompt);
       calls++;
       dispatch();
       accept();
       meter?.(120, 15);
+      if (options?.preview) {
+        previewTools.push(!!readOnly, await authorize!('workspace_read', {}), await authorize!('workspace_write', {}),
+          await authorize!('mcp__test__echo', {}));
+        yield '=edited & <safe>';
+        return;
+      }
+      options?.steering?.connect((_id, text, settle) => {
+        steers.push(text);
+        settle(GuidanceState.delivered);
+      });
       if (approval && !await authorize!('workspace_write', { name: 'run.txt', content: 'private' })) {
         yield 'denied';
         return;
@@ -99,8 +114,39 @@ async function withAgent(confirmCancel = true, owner?: string, approval = false)
   const start = () => fetch(base + Route.chat, {
     method: 'POST', headers: { ...headers, 'Idempotency-Key': 'chat-key' }, body: JSON.stringify({ prompt: 'hi' }),
   });
-  return { start, prompts, calls: () => calls, finish: release };
+  return { start, prompts, steers, previewTools, calls: () => calls, finish: release };
 }
+
+test('UI releases stay atomic during streaming, survive restart and support rollback', async () => {
+  const mock = await withAgent();
+  const path = Route.uiPlugins;
+  const chat = await mock.start();
+  const manifest = { apiVersion: 1, id: 'brand', name: 'Brand', version: '1.0.0', appearance: { palette: Palette.teal } };
+  const publish = { action: PluginAction.publish, manifest, revision: 0 };
+  try {
+    expect((await fetch(base + path)).status).toBe(401);
+    expect((await post({ ...publish, manifest: { ...manifest, script: 'alert(1)' } }, path)).status).toBe(400);
+    const first = await (await post(publish, path)).json();
+    expect(first).toEqual({ canManage: true, revision: 1, items: [{ manifest, enabled: true }] });
+    expect((await fetch(base + path + '?since=' + revisionKey(first), { headers })).status).toBe(204);
+    expect((await post(publish, path)).status).toBe(409);
+    expect((await post({ ...publish, revision: 1 }, path)).status).toBe(409);
+    const next = { ...manifest, version: '1.1.0' };
+    const result = await (await post({ ...publish, revision: 1, manifest: next }, path)).json();
+    expect(result.items).toEqual([{ manifest: next, enabled: true, previous: manifest }]);
+    expect(mock.calls()).toBe(1);
+  } finally { mock.finish(); }
+  expect(await chat.text()).toContain('second');
+  await close(api);
+  base = await listen(api = createBackend(config));
+  expect((await get(path)).revision).toBe(2);
+  const change = async (action: PluginAction, revision: number) => post({ action, revision, id: manifest.id }, path);
+  expect((await (await change(PluginAction.disable, 2)).json()).items[0].enabled).toBe(false);
+  expect((await (await change(PluginAction.rollback, 3)).json()).items).toEqual([{ manifest, enabled: false }]);
+  expect((await change(PluginAction.rollback, 4)).status).toBe(409);
+  expect((await (await change(PluginAction.enable, 4)).json()).items[0].enabled).toBe(true);
+  expect((await (await change(PluginAction.remove, 5)).json()).items).toEqual([]);
+});
 
 test('branches copy a committed prefix, keep independent context and survive source deletion', async () => {
   const mock = await withAgent();
@@ -142,6 +188,11 @@ test('approval API requires authentication, denies replay and does not persist t
   expect((await fetch(base + Route.approvals)).status).toBe(401);
   await expect.poll(async () => (await get(Route.approvals)).length).toBe(1);
   const [approval] = await get(Route.approvals);
+  const steer = await fetch(base + Route.runs + '/' + approval.runId + '/' + Action.guidance, {
+    method: 'POST', headers: { ...headers, 'Idempotency-Key': 'guide' }, body: JSON.stringify({ text: 'approve' }),
+  });
+  expect(steer.status).toBe(409);
+  expect((await get(Route.approvals))[0].id).toBe(approval.id);
   const decision = { id: approval.id, runId: approval.runId, decision: Decision.deny };
   expect((await post(decision, Route.approvals)).status).toBe(204);
   expect((await post({ ...decision, decision: Decision.allow }, Route.approvals)).status).toBe(409);
@@ -149,6 +200,32 @@ test('approval API requires authentication, denies replay and does not persist t
   const log = await get(Route.runs + '/' + approval.runId + '/events');
   expect(JSON.stringify(log)).not.toContain('private');
   expect(await get(Route.approvals)).toEqual([]);
+});
+
+test('steering correlates receipts, rejects duplicate key changes and only commits delivered text once', async () => {
+  const mock = await withAgent();
+  const chat = await mock.start();
+  const path = Route.runs + '/' + chat.headers.get('x-run-id') + '/' + Action.guidance;
+  const send = (text: string, key = 'note') => fetch(base + path, {
+    method: 'POST', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify({ text }),
+  });
+  try {
+    expect((await post({ text: 'missing key' }, path)).status).toBe(400);
+    expect((await send(' ')).status).toBe(400);
+    expect((await send('a'.repeat(2001))).status).toBe(400);
+    expect((await (await send('use dates')).json()).status).toBe(GuidanceState.received);
+    expect((await (await send('use dates')).json()).status).toBe(GuidanceState.delivered);
+    expect((await send('different')).status).toBe(409);
+  } finally { mock.finish(); }
+  const frames = (await chat.text()).trim().split('\n').map(line => JSON.parse(line));
+  expect(mock.steers).toEqual(['use dates']);
+  expect(frames.flatMap(frame => frame.guidance?.status ?? [])).toEqual([GuidanceState.received, GuidanceState.delivered]);
+  const session = Route.sessions + '/' + frames.at(-1).id;
+  expect((await get(session))[0].content).toBe('hi\n\nuse dates');
+  expect((await send('late','another')).status).toBe(409);
+  expect((await send('use dates')).status).toBe(202);
+  expect((await fetch(base + session, { method: 'DELETE', headers })).status).toBe(204);
+  expect((await send('use dates')).status).toBe(409);
 });
 
 test('import preserves binary content and never overwrites duplicates', async () => {
@@ -162,6 +239,66 @@ test('import preserves binary content and never overwrites duplicates', async ()
   expect(Buffer.from(await (await fetch(url, { headers })).arrayBuffer())).toEqual(bytes);
   expect((await fetch(base + Route.files + '?name=docs%2Fdata.bin', { headers })).status).toBe(413);
   expect(await get(Route.folder + '?name=docs')).toHaveLength(2);
+});
+
+test.each([
+  [Office.word, 'word/document.xml', '<w:p/>', '<w:p><w:r><w:t>old</w:t></w:r><w:r><w:t>keep</w:t></w:r></w:p>'],
+  [Office.slides, 'ppt/slides/slide1.xml', '<a:p>', '<a:p><a:r><a:t>old</a:t></a:r><a:r><a:t>keep</a:t></a:r>'],
+  [Office.sheet, 'xl/worksheets/sheet1.xml', '<sheetData/>', '<sheetData><row r="1">' +
+    '<c r="A1" t="inlineStr"><is><t>old</t></is></c><c r="B1"><f>1+1</f><v>2</v></c>' +
+    '<c r="C1" t="inlineStr"><is><t>keep</t></is></c></row></sheetData>'],
+])('checks %s evidence, preview isolation, confirmed output, conflicts and erasure', async (kind, part, marker, text) => {
+  const mock = await withAgent();
+  const name = 'private.' + kind;
+  const path = base + Route.office + '?name=' + name;
+  const parts = unzipSync(officeBytes(name));
+  parts[part] = strToU8(strFromU8(parts[part]).replace(marker, text));
+  const bytes = new Uint8Array(zipSync(parts));
+  const save = (version: string) => fetch(path + '&revision=' + version, { method: 'POST', headers, body: bytes });
+  const { revision } = await (await save('')).json();
+  const target = kind === Office.sheet ? { page: 0, cell: 'A1' } : { page: 0, paragraph: 0, run: 0 };
+  const input = { name, target, revision, instruction: 'rewrite', original: 'old' };
+  const preview = (changes = {}, key = 'word') => fetch(base + Route.officePreview, {
+    method: 'POST', headers: { ...headers, 'Idempotency-Key': key }, body: JSON.stringify({ ...input, ...changes }),
+  });
+  expect((await post(input, Route.officePreview)).status).toBe(400);
+  expect((await preview({ original: 'forged' })).status).toBe(409);
+  expect((await preview({ target: { ...target, page: 99 } })).status).toBe(400);
+  if (kind === Office.sheet) {
+    expect((await preview({ target: { page: 0, cell: 'B1' }, original: '=1+1' })).status).toBe(400);
+  }
+  expect(mock.calls()).toBe(0);
+  const result = await preview();
+  expect(result.status).toBe(200);
+  const proposal = await result.json();
+  expect(proposal.evidence).toMatchObject({ name, target, revision });
+  expect(proposal.evidence.digest).toMatch(/^[a-f0-9]{64}$/);
+  expect((await (await preview()).json()).id).toBe(proposal.id);
+  expect(mock.previewTools).toEqual([true, false, false, false]);
+  expect(mock.prompts.map(p => JSON.parse(p))).toEqual([{ instruction: 'rewrite', source: 'old' }]);
+  expect(new Uint8Array(await (await fetch(path, { headers })).arrayBuffer())).toEqual(bytes);
+  const confirm = { id: proposal.id, replacement: proposal.replacement, revision };
+  expect((await post({ ...confirm, replacement: 'changed' }, Route.officeApply)).status).toBe(409);
+  const concurrent = await (await preview({}, 'other')).json();
+  const saved = await post(confirm, Route.officeApply);
+  expect(saved.status).toBe(200);
+  const next = saved.headers.get('x-office-version')!;
+  expect(next).not.toBe(revision);
+  const xml = strFromU8(unzipSync(new Uint8Array(await saved.arrayBuffer()))[part]);
+  expect(xml).toContain('=edited &amp; &lt;safe');
+  expect(xml).toContain('keep');
+  expect(xml).not.toContain('>old<');
+  if (kind === Office.sheet) expect(xml).toContain('<f>1+1</f>');
+  expect((await post(confirm, Route.officeApply)).status).toBe(409);
+  expect((await post({ ...confirm, id: concurrent.id }, Route.officeApply)).status).toBe(409);
+  expect((await preview({}, 'late')).status).toBe(409);
+  expect((await fetch(path, { headers })).headers.get('x-office-version')).toBe(next);
+  const events = await get(Route.runs + '/' + proposal.id + '/' + Action.events);
+  expect(events.events.find((row: { kind: string }) => row.kind === Progress.applied).text).toContain(next);
+  expect((await fetch(base + Route.sessions + '/' + events.session, { method: 'DELETE', headers })).status).toBe(204);
+  const erased = (await get(Route.runs)).find((row: { id: string }) => row.id === proposal.id);
+  expect(erased.prompt).toBe('');
+  expect(erased.snapshot).not.toContain(name);
 });
 
 test('Office templates round-trip with revision checks and package validation', async () => {
@@ -214,6 +351,7 @@ test('managed worker accepts only its assigned account and current generation', 
   expect((await fetch(base + Route.control, { headers: current, method: 'PUT', body: '[]' })).status).toBe(200);
   expect((await fetch(base + Route.control, { headers: current, method: 'POST' })).status).toBe(200);
   expect((await fetch(base + Route.files, { headers: current })).status).toBe(200);
+  expect((await fetch(base + Route.uiPlugins, { headers: current })).status).toBe(403);
 });
 
 test('managed scheduling respects pause and reports usage without prompts or secrets', async () => {

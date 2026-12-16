@@ -1,0 +1,86 @@
+// Shared, data-only interface. Plugins cannot supply DOM attributes, CSS, code or URLs.
+export const Slot = { sidebar: 'sidebar', banner: 'banner', welcome: 'welcome', composer: 'composer' } as const;
+export type Slot = typeof Slot[keyof typeof Slot];
+export const Tab = { files: 'files', tasks: 'tasks', runs: 'runs', extensions: 'extensions' } as const;
+export type Tab = typeof Tab[keyof typeof Tab];
+export const Widget = { note: 'note', prompt: 'prompt', open: 'open' } as const;
+export const Palette = { teal: 'teal', blue: 'blue', plum: 'plum', original: 'original' } as const;
+export const Density = { compact: 'compact', normal: 'normal' } as const;
+export const Width = { wide: 'wide', normal: 'normal' } as const;
+export const PluginAction = {
+  publish: 'publish', enable: 'enable', disable: 'disable', rollback: 'rollback', remove: 'remove',
+} as const;
+export type PluginAction = typeof PluginAction[keyof typeof PluginAction];
+export const manifestLimit = 16384;
+export const pluginLimit = 12;
+export type Label = string | { zh: string; en: string };
+type Appearance = {
+  palette?: keyof typeof Palette;
+  density?: keyof typeof Density;
+  width?: keyof typeof Width;
+  welcome?: Label;
+};
+type Item = { slot: Slot; label: Label } & (
+  | { type: typeof Widget.note }
+  | { type: typeof Widget.prompt; text: Label }
+  | { type: typeof Widget.open; target: Tab }
+);
+export type Manifest = {
+  apiVersion: 1; id: string; version: string; name: Label;
+  appearance?: Appearance; widgets?: Item[];
+};
+export type Plugin = { manifest: Manifest; enabled: boolean; previous?: Manifest };
+export type Snapshot = { revision: number; canManage: boolean; items: Plugin[] };
+
+function fields(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).every(key => keys.includes(key));
+}
+const words = (value: unknown, max: number) => typeof value === 'string' && value.length <= max && !!value.trim();
+function label(value: unknown, max: number) {
+  return words(value, max) || (fields(value, ['zh', 'en']) && words(value.zh, max) && words(value.en, max));
+}
+function member(value: unknown, options: Record<string, string>) {
+  return typeof value === 'string' && Object.values(options).includes(value);
+}
+function widget(item: unknown) {
+  if (!fields(item, ['slot', 'type', 'label', 'text', 'target']) || !member(item.slot, Slot) || !label(item.label, 96)) return false;
+  switch (item.type) {
+    case Widget.note: return item.text === undefined && item.target === undefined;
+    case Widget.prompt: return label(item.text, 2000) && item.target === undefined;
+    case Widget.open: return item.text === undefined && member(item.target, Tab);
+    default: return false;
+  }
+}
+export function validManifest(value: unknown): value is Manifest {
+  if (!fields(value, ['apiVersion', 'id', 'version', 'name', 'appearance', 'widgets'])
+    || value.apiVersion !== 1 || !label(value.name, 64)
+    || typeof value.id !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(value.id)
+    || typeof value.version !== 'string' || !/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(value.version)) return false;
+  const { appearance: a, widgets } = value;
+  if (a !== undefined && (!fields(a, ['palette', 'density', 'width', 'welcome'])
+    || !Object.keys(a).length || (a.palette !== undefined && !member(a.palette, Palette))
+    || (a.width !== undefined && !member(a.width, Width))
+    || (a.density !== undefined && !member(a.density, Density))
+    || (a.welcome !== undefined && !label(a.welcome, 100)))) return false;
+  if (widgets !== undefined && (!Array.isArray(widgets) || !widgets.length || widgets.length > 8 || !widgets.every(widget))) return false;
+  return !!(a || widgets) && new TextEncoder().encode(JSON.stringify(value)).length <= manifestLimit;
+}
+export function newer(version: string, current: string) {
+  const before = current.split('.').map(Number);
+  const delta = version.split('.').map((part, i) => Number(part) - before[i]);
+  return (delta.find(n => n !== 0) ?? 0) > 0;
+}
+export function compose(items: Plugin[]) {
+  const appearance: Appearance = {};
+  const widgets: { key: string; name: Label; item: Item }[] = [];
+  for (const { enabled, manifest } of items) {
+    if (!enabled) continue;
+    Object.assign(appearance, manifest.appearance);
+    manifest.widgets?.forEach((item, i) => widgets.push({ key: manifest.id + '-' + i, name: manifest.name, item }));
+  }
+  return { appearance, widgets };
+}
+export function revisionKey({ revision, canManage }: Pick<Snapshot, 'revision' | 'canManage'>) {
+  return String(revision) + (canManage ? '.admin' : '.user');
+}

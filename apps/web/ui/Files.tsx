@@ -1,9 +1,9 @@
 import { ArrowUp, Download, FilePlus2, FileText, Folder, FolderPlus, RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { type FileEntry, Office, officeKind, Route, transferLimit } from '../contract';
+import { type FileEntry, Office, officeKind, type OfficePreview, Route, transferLimit } from '../contract';
+import { OfficeDocument } from '../officeDocument';
 import { download } from './download';
-import { OfficeDocument } from './officeDocument';
 import { OfficeEditor } from './OfficeEditor';
 import { Picture, Preview } from './Preview';
 
@@ -130,6 +130,23 @@ export function Files({ request, reference, visible, disabled }: Props) {
       } finally { await browse(); }
     });
   }
+  function apply(preview: OfficePreview) {
+    if (!active?.office || dirty(active) || preview.evidence.name !== active.path ||
+      preview.evidence.revision !== active.revision) return report(t('conflict'));
+    const kind = active.office.kind;
+    void run(async () => {
+      const response = await request(Route.officeApply, { method: 'POST', body: JSON.stringify({
+        id: preview.id, revision: preview.evidence.revision, replacement: preview.replacement,
+      }) });
+      const revision = response.headers.get('x-office-version');
+      if (!revision) throw new Error();
+      const office = new OfficeDocument(kind, await response.arrayBuffer());
+      office.select(preview.evidence.target.page);
+      patch({ office, modified: false, revision });
+      report(t('saved'));
+      await browse();
+    });
+  }
   function save() {
     if (!active || active.image || !dirty(active)) return;
     void run(async () => {
@@ -196,6 +213,7 @@ export function Files({ request, reference, visible, disabled }: Props) {
     {active && <div className="editor">
       <small>{active.path}</small>
       {active.office ? <OfficeEditor key={active.path} doc={active.office} modified={dirty(active)}
+        request={request} name={active.path} revision={active.revision} apply={apply}
         change={() => patch({ modified: true })} save={save}
         exportFile={() => run(async () => download(basename(active.path), active.office!.export()))} />
         : active.image ? <Picture key={active.path} blob={active.image} name={active.path} /> : <>

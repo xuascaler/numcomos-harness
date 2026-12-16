@@ -7,6 +7,8 @@ import { Providers } from './Providers';
 import { useVisibleRevision } from './visibility';
 
 const en = {
+  'ui-plugin.publish': 'Publish UI plugin', 'ui-plugin.enable': 'Enable UI plugin', 'ui-plugin.disable': 'Disable UI plugin',
+  'ui-plugin.rollback': 'Roll back UI plugin', 'ui-plugin.remove': 'Uninstall UI plugin',
   queue: 'Model slots', queued: 'Queued', polls: 'Polls / while asleep', source: 'Provider', admitted: 'Turns admitted',
   withdrawn: 'Cancelled in queue', wait: 'Total wait (ms)',
   configIntent: 'Configuration requested', configRejected: 'Change rejected', applying: 'Applying configuration',
@@ -37,6 +39,8 @@ const en = {
   revoke: 'Revoke credentials', install: 'Install', remove: 'Uninstall', publish: 'Publish', retire: 'Withdraw',
 };
 const zh: typeof en = {
+  'ui-plugin.publish': '发布界面插件', 'ui-plugin.enable': '启用界面插件', 'ui-plugin.disable': '停用界面插件',
+  'ui-plugin.rollback': '回滚界面插件', 'ui-plugin.remove': '卸载界面插件',
   queue: '模型并发', queued: '排队中', polls: '观察请求 / 休眠期间', source: '供应商', admitted: '获准轮次',
   withdrawn: '排队取消', wait: '总等待毫秒',
   configIntent: '已登记配置变更', configRejected: '配置变更被拒绝', applying: '配置下发中',

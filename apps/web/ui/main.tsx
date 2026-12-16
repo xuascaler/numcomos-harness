@@ -5,14 +5,18 @@ import { ArrowUp, Download, FolderOpen, Menu, Monitor, Moon, Plus, Search, Squar
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { Action, type Frame, isActive, type Message, Progress, Role, Route, type RunEvent, type Session, type SessionPage, type Specialist, State, type Submission } from '../contract';
+import { Action, type Frame, type Guidance, isActive, type Message, Progress, Role, Route, type RunEvent, type Session, type SessionPage, type Specialist, State, type Submission } from '../contract';
+import { Slot, type Tab } from '../uiPlugins';
 import { Center } from './Center';
 import { Collaboration, type Note } from './Collaboration';
 import { Console } from './Console';
 import { download } from './download';
+import { GuidanceComposer, GuidanceLog } from './Guidance';
+import { requestKey } from './operationId';
 import { Preview } from './Preview';
-import { requestKey } from './RunMonitor';
 import { discardOtherAccount, forget, receipt, remember } from './submission';
+import { PluginManager, PluginSlot, WelcomeTitle } from './UiPlugins';
+import { useUiPlugins } from './useUiPlugins';
 import { observeHeaders, sampleTime, useVisibleRevision } from './visibility';
 
 const Theme = { system: 'system', light: 'light', dark: 'dark' } as const;
@@ -105,6 +109,7 @@ function App() {
   const [busy, wait] = useState(false);
   const [team, setTeam] = useState<Specialist[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [guidance, setGuidance] = useState<Guidance[]>([]);
   const [stream, setStream] = useState<AbortController>();
   const currentRun = useRef<string | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -115,7 +120,7 @@ function App() {
       thread.current.scrollTop = thread.current.scrollHeight - prepend.current;
       prepend.current = null;
     } else end.current?.scrollIntoView();
-  }, [messages]);
+  }, [messages, guidance]);
 
   async function run(action: () => Promise<void>) {
     wait(true);
@@ -173,8 +178,9 @@ function App() {
   }
 
   async function exportChat(session: string) {
-    const chunks = [messages];
-    let cursor = before;
+    const latest = guidance.length ? await history(session) : undefined;
+    const chunks = [latest ? latest.messages : messages];
+    let cursor = latest ? latest.next : before;
     while (cursor) {
       const page = await history(session, cursor);
       chunks.push(page.messages);
@@ -190,6 +196,7 @@ function App() {
     drafts.current.set(id ?? '', draft);
     select(next);
     setNotes([]);
+    setGuidance([]);
     setTeam([]);
     edit(drafts.current.get(next ?? '') ?? '');
     setCopied(undefined);
@@ -236,6 +243,7 @@ function App() {
   async function reconnect(runId: string, pending: Message[], signal: AbortSignal) {
     warn(t('reconnect'));
     setNotes([]);
+    setGuidance([]);
     let after = 0, content = '', failures = 0;
     while (!signal.aborted) {
       try {
@@ -252,6 +260,7 @@ function App() {
         const events: RunEvent[] = data.events;
         for (const event of events) {
           after = event.seq;
+          if (event.kind === Progress.guidance) setGuidance(before => [...before, JSON.parse(event.text)]);
           if (event.kind === Progress.specialist) setNotes(before => [...before, JSON.parse(event.text)]);
           if (event.kind === Progress.text) content += event.text;
         }
@@ -278,6 +287,7 @@ function App() {
     const controller = new AbortController();
     setConnecting(agent);
     setNotes([]);
+    setGuidance([]);
     const key = retry.current?.prompt === draft && retry.current.session === id && retry.current.team === team.join() ? retry.current.key : requestKey();
     if (agent) remember(scope.current, key);
     retry.current = { session: id, prompt: draft, key, team: team.join() };
@@ -307,7 +317,8 @@ function App() {
             retry.current = undefined;
             throw new Error();
           }
-          if ('specialist' in frame) {
+          if ('guidance' in frame) setGuidance(before => [...before, frame.guidance]);
+          else if ('specialist' in frame) {
             const note = JSON.parse(frame.specialist);
             setNotes(before => [...before, note]);
           } else if ('id' in frame) saved = frame.id;
@@ -367,6 +378,9 @@ function App() {
   }, []);
 
   const visible = useVisibleRevision();
+  const plugins = useUiPlugins(request, connected || dashboard, visible);
+  const openTab = useRef<(tab: Tab) => void>(null);
+  const openPlugins = useRef<() => void>(null);
   useEffect(() => {
     if (!visible || !owner || (!connected && !dashboard)) return;
     const checkIdentity = () => {
@@ -390,7 +404,7 @@ function App() {
     location.reload();
   }
   if (dashboard && !connected) return <main className="enterprise standalone">
-    <div>{brand}<button disabled={busy} onClick={() => run(() => refresh())}>{t('chat')}</button>
+    <div>{brand}<PluginManager state={plugins} managed standalone /><button disabled={busy} onClick={() => run(() => refresh())}>{t('chat')}</button>
       <button disabled={busy} onClick={() => run(logout)}>{t('logout')}</button></div>
     <em>{error}</em>
     <Center request={request} disabled={busy} standalone />
@@ -420,11 +434,31 @@ function App() {
     <em>{error}</em></form>
     {owner && <Center request={request} disabled={busy} />}</div>;
 
-  return <div className="studio">
+  const stopButton = stream && <button type="button" disabled={connecting} onClick={async () => {
+    if (currentRun.current) {
+      try {
+        await request(Route.runs + '/' + currentRun.current + '/' + Action.cancel, { method: 'POST' });
+      } catch { warn(t('error')); return; }
+    }
+    forget();
+    retry.current = undefined;
+    stream.abort();
+  }}><Square />{t('stop')}</button>;
+  const { appearance } = plugins.layout;
+  const slot = (position: Slot) => <PluginSlot slot={position} layout={plugins.layout}
+    open={agent ? tab => { dock(true); openTab.current?.(tab); } : undefined}
+    available={16000 - draft.length - (draft ? 1 : 0)}
+    insert={busy ? undefined : text => {
+      edit(value => value ? value + '\n' + text : text);
+      if (compact()) dock(false);
+      composer.current?.focus();
+    }} />;
+  return <div className="studio" data-palette={appearance.palette} data-density={appearance.density} data-width={appearance.width}>
     {sidebar && <button className="scrim" aria-label={t('menu')} onClick={() => toggleSidebar(false)} />}
     <aside hidden={!sidebar}><div className="tools">{brand}<button title={t('menu')} onClick={() => toggleSidebar(false)}><X /></button></div>
       <button className="accent" disabled={busy} onClick={() => run(() => open())}><Plus /> {t('new')}</button>
       {owner && <Center request={request} disabled={busy} />}
+      {slot(Slot.sidebar)}
       <small>{t('history')}</small>
       <form className="search" onSubmit={e => {
         e.preventDefault();
@@ -453,15 +487,18 @@ function App() {
           await refresh();
         });
       }}><Trash2 /></button></div>}
+        <PluginManager state={plugins} managed={!!owner} opener={openPlugins} />
         <button title={t(theme)} onClick={() => setTheme(theme === Theme.system ? Theme.light : theme === Theme.light ? Theme.dark : Theme.system)}>
           {theme === Theme.system ? <Monitor /> : theme === Theme.light ? <Sun /> : <Moon />}</button>
         {agent && <button className="dock-toggle" title={t('workspace')} aria-current={panel} onClick={() => dock(!panel)}>
           <FolderOpen /><span>{t('workspace')}</span></button>}
       </header>
+      {slot(Slot.banner)}
       <section ref={thread} className="thread">
         {before && <button disabled={busy} onClick={() => run(earlier)}>{t('earlier')}</button>}
         {!messages.length && <div className="welcome">
-        <img src="/logo.png" alt="" /><h1>{t('ask')}</h1><small>● {agent ? 'DSH · ' : ''}{t('ready')}</small>
+        <img src="/logo.png" alt="" /><WelcomeTitle text={appearance.welcome} fallback={t('ask')} /><small>● {agent ? 'DSH · ' : ''}{t('ready')}</small>
+        {slot(Slot.welcome)}
       </div>}
         {messages.map((m, i) => <article key={i} className={m.role === Role.user ? 'question' : 'answer'}>
           <b>{m.role === Role.user ? t('you') : 'LobsterAI'}</b>
@@ -477,9 +514,12 @@ function App() {
             await refresh(false, '');
             await open(branch.id);
           })}>{t('fork')}</button>}
-        </article>)}<div ref={end} /></section>
+        </article>)}<GuidanceLog items={guidance} /><div ref={end} /></section>
       <em>{error}</em>
       {agent && <Collaboration taskActive={taskActive} request={request} busy={busy} active={!!stream} team={team} change={setTeam} notes={notes} />}
+      {slot(Slot.composer)}
+      {stream && currentRun.current ?
+        <GuidanceComposer key={currentRun.current} id={currentRun.current} request={request}>{stopButton}</GuidanceComposer> :
       <form className="composer" onSubmit={e => { e.preventDefault(); if (!busy && draft.trim()) void run(submit); }}>
         <textarea ref={composer} placeholder={t('ask')} disabled={busy} maxLength={16000} value={draft}
           onKeyDown={e => {
@@ -489,20 +529,11 @@ function App() {
             }
           }} onChange={e => edit(e.target.value)} />
         <div className="tools"><small>{t('hint')}</small>
-        {stream ? <button type="button" disabled={connecting} onClick={async () => {
-          if (currentRun.current) {
-            try {
-              await request(Route.runs + '/' + currentRun.current + '/' + Action.cancel, { method: 'POST' });
-            } catch { warn(t('error')); return; }
-          }
-          forget();
-          retry.current = undefined;
-          stream.abort();
-        }}><Square />{t('stop')}</button>
+        {stream ? stopButton
           : <button disabled={busy || !draft.trim()}><ArrowUp />{t('send')}</button>}</div>
-      </form>
+      </form>}
     </main>
-    {agent && <Console onTaskActivity={setTaskActive} managed={!!owner} request={request} visible={panel} disabled={busy} close={() => dock(false)}
+    {agent && <Console openTab={openTab} openPlugins={() => openPlugins.current?.()} onTaskActivity={setTaskActive} managed={!!owner} request={request} visible={panel} disabled={busy} close={() => dock(false)}
       reference={path => {
         if (busy) return;
         edit(value => value + (value ? ' ' : '') + '@' + JSON.stringify(path) + ' ');

@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 
-import { Office, transferLimit } from '../contract';
+import { Office, transferLimit } from './contract';
 
 const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -27,6 +27,12 @@ function position(address: string) {
   return address.replace(/\d/g,'').split('').reduce((n,c) => n * 26 + c.charCodeAt(0) - 64, 0);
 }
 
+type XmlCodec = { parse: (xml: string) => Document; serialize: (doc: Document) => string };
+const browserXml: XmlCodec = {
+  parse: xml => new DOMParser().parseFromString(xml, 'application/xml'),
+  serialize: doc => new XMLSerializer().serializeToString(doc),
+};
+
 export class OfficeDocument {
   private files;
   private documents = new Map<string, Document>();
@@ -35,7 +41,7 @@ export class OfficeDocument {
   private cells = new Map<string, Map<string, Element>>();
   pages: { name: string; path: string }[] = [];
   page = 0;
-  constructor(readonly kind: Office, data: ArrayBuffer) {
+  constructor(readonly kind: Office, data: ArrayBuffer | Uint8Array, private codec: XmlCodec = browserXml) {
     this.files = unzipSync(new Uint8Array(data));
     if (kind === Office.word) {
       this.pages.push({ name: 'Word', path: 'word/document.xml' });
@@ -63,7 +69,7 @@ export class OfficeDocument {
   private xml(path: string) {
     let doc = this.documents.get(path);
     if (!doc) {
-      doc = new DOMParser().parseFromString(strFromU8(this.files[path]), 'application/xml');
+      doc = this.codec.parse(strFromU8(this.files[path]));
       if (doc.doctype || first(doc,'parsererror')) throw new SyntaxError();
       this.documents.set(path, doc);
     }
@@ -159,7 +165,7 @@ export class OfficeDocument {
       row.insertBefore(cell,Array.from(row.children).find(c => position(c.getAttribute('r') ?? '') > position(address)) ?? null);
       this.index().set(address,cell);
     }
-    cell.replaceChildren();
+    while (cell.firstChild) cell.removeChild(cell.firstChild);
     const numeric = /^-?(0|[1-9]\d*)(\.\d+)?$/.test(value) && value.length <= 15;
     cell.setAttribute('t', numeric ? CellType.number : CellType.inline);
     const node = make(cell, numeric ? 'v' : 'is');
@@ -167,20 +173,24 @@ export class OfficeDocument {
     else {
       const text = make(node,'t');
       setText(text,value);
-      node.append(text);
+      node.appendChild(text);
     }
-    cell.append(node);
-    first(doc,'dimension')?.remove();
+    cell.appendChild(node);
+    const dimension = first(doc,'dimension');
+    if (dimension) dimension.parentNode?.removeChild(dimension);
     const workbook = this.xml(book);
     first(workbook,'calcPr')?.setAttribute('fullCalcOnLoad','1');
     this.changed.add(book);
     this.changed.add(this.path);
   }
-  export() {
+  bytes() {
     const files = { ...this.files };
-    for (const path of this.changed) files[path] = strToU8(new XMLSerializer().serializeToString(this.xml(path)));
+    for (const path of this.changed) files[path] = strToU8(this.codec.serialize(this.xml(path)));
     const bytes = zipSync(files,{ level: 4 });
     if (bytes.length > transferLimit) throw new RangeError();
-    return new Blob([new Uint8Array(bytes)],{ type: 'application/octet-stream' });
+    return bytes;
+  }
+  export() {
+    return new Blob([new Uint8Array(this.bytes())],{ type: 'application/octet-stream' });
   }
 }

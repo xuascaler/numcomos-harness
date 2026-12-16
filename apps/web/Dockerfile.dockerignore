@@ -6,6 +6,8 @@
 !apps/web/package*.json
 !apps/web/tsconfig.json
 !apps/web/contract.ts
+!apps/web/officeDocument.ts
+!apps/web/uiPlugins.ts
 !apps/web/api/*.ts
 !apps/web/ui/*
 !apps/web/deploy/nginx.conf

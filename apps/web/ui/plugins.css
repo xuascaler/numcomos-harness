@@ -1,0 +1,45 @@
+.studio[data-palette=teal],.plugin-summary[data-palette=teal] { --accent:#087868; --tint:light-dark(#def5ee,#143934); --hot:light-dark(#086555,#82dfcb) }
+.studio[data-palette=blue],.plugin-summary[data-palette=blue] { --accent:#285bc5; --tint:light-dark(#e8f1ff,#1f314f); --hot:light-dark(#164da9,#a5c6ff) }
+.studio[data-palette=plum],.plugin-summary[data-palette=plum] { --accent:#824392; --tint:light-dark(#f6eafa,#3a2544); --hot:light-dark(#743585,#e7afef) }
+.studio[data-palette] .accent:hover,.studio[data-palette] .composer button:hover { background:var(--accent); filter:brightness(.9) }
+.studio[data-density=compact] .thread article { margin-block:14px }
+.studio[data-density=compact] .composer { margin-block:8px; padding:8px }
+.studio[data-density=compact] .composer textarea { min-height:50px }
+.studio[data-density=compact] aside { gap:7px }
+.studio[data-density=compact] nav button { padding-block:5px }
+.studio[data-width=wide] .thread { padding-inline:max(4%,calc((100% - 1040px)/2)) }
+.studio[data-width=wide] .composer,.studio[data-width=wide] [data-slot=composer] { width:min(92%,1040px) }
+.plugin-slot { display:flex; gap:6px; overflow:auto; max-width:100%; flex:none; font-size:13px; align-items:center }
+.plugin-slot>* { flex:none; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.plugin-slot>span { padding:4px 8px; color:var(--muted) }
+.studio .plugin-slot button { background:var(--tint); color:var(--hot); padding:5px 10px; border:1px solid transparent }
+.studio .plugin-slot button:hover { border-color:currentColor }
+.plugin-slot svg { margin-right:4px }
+.plugin-slot[data-slot=sidebar] { flex-direction:column; max-height:20vh; align-items:stretch }
+.plugin-slot[data-slot=sidebar] button { text-align:left }
+.plugin-slot[data-slot=composer] { margin:6px auto 0; width:min(92%,760px) }
+.plugin-slot[data-slot=banner] { padding:4px 12px; border-bottom:1px solid var(--line) }
+.welcome { grid-template-columns:minmax(0,1fr) }
+.welcome h1 { overflow-wrap:anywhere }
+.plugin-slot[data-slot=welcome] { flex-wrap:wrap; justify-content:center }
+.plugin-slot[data-slot=welcome] span,.plugin-slot[data-slot=sidebar] span { white-space:normal; overflow-wrap:anywhere }
+.plugin-manager { width:min(720px,96vw); padding:0 20px 16px; font-size:14px; overflow-wrap:anywhere }
+.plugin-manager .tools { position:sticky; top:0; background:var(--paper); padding-block:10px; border-bottom:1px solid var(--line); flex-wrap:wrap }
+.plugin-manager .tools b { font-size:18px; color:var(--ink); margin-right:auto }
+.plugin-manager svg,.enterprise button svg { height:18px; width:18px; vertical-align:middle }
+.plugin-manager fieldset { margin:0; padding:0 }
+.plugin-manager button { padding:6px 10px; border-radius:9px }
+.plugin-manager .publish { background:var(--accent); color:white }
+.plugin-manager textarea { font:13px/1.55 ui-monospace,monospace; min-height:26vh; resize:vertical }
+.plugin-entry { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:12px 0; border-bottom:1px solid var(--line) }
+.plugin-entry>div:first-child { flex:1 1 150px }
+.appearance-editor { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 }
+.appearance-editor label { flex:1 0 85px; font-size:13px; color:var(--muted) }
+.appearance-editor label:last-child { flex:2 0 165px }
+.appearance-editor select,.appearance-editor input { display:block; font-size:14px; width:100%; height:38px; margin:4px 0; border-radius:9px; border:1px solid var(--line); padding:6px 8px }
+.plugin-summary { background:var(--tint); border-left:4px solid var(--accent); border-radius:10px; padding:12px; margin-block:10px; max-height:18vh; overflow:auto }
+.plugin-summary b { color:var(--hot) }
+.plugin-summary summary { cursor:pointer }
+.extensions>.tools { flex-wrap:wrap }
+.plugin-manager output { display:block; position:sticky; bottom:0; background:var(--paper); color:var(--hot) }
+.plugin-manager output:not(:empty) { padding:10px 0 }

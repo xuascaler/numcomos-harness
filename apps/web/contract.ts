@@ -52,6 +52,15 @@ export type FileEntry = { name: string; directory: boolean; size: number };
 export const Office = { word: 'docx', sheet: 'xlsx', slides: 'pptx' } as const;
 export type Office = typeof Office[keyof typeof Office];
 export const officeKind = (path: string) => Object.values(Office).find(ext => path.toLowerCase().endsWith('.' + ext));
+export type OfficeTarget = { page: number } & ({ cell: string } | { paragraph: number; run: number });
+export type OfficeEvidence = { name: string; revision: string; target: OfficeTarget; digest: string };
+export type OfficePreview = { id: string; evidence: OfficeEvidence; original: string; replacement: string };
+export const GuidanceState = {
+  received: 'received', delivered: 'delivered', undelivered: 'undelivered', uncertain: 'uncertain',
+} as const;
+export type GuidanceState = typeof GuidanceState[keyof typeof GuidanceState];
+export type Guidance = { id: string; text: string; status: GuidanceState };
+export const guidanceLimit = 2000;
 export const Extension = { mcp: 'mcp', skill: 'skill' } as const;
 export const ExtensionAction = { install: 'install', remove: 'remove', disable: 'disable', enable: 'enable' } as const;
 export type ExtensionItem = {
@@ -68,8 +77,9 @@ export type Approval = { id: string; runId: string; session: string; scheduled: 
 export const Observe = { request: 'x-lobster-observe', enabled: '1', sample: 'x-lobster-sampled-at' } as const;
 export const Route = {
   submissions: '/api/submissions', approvals: '/api/approvals', fork: '/api/sessions/fork',
+  uiPlugins: '/api/ui-plugins',
   extensions: '/api/extensions', skillPreview: '/api/extensions/preview',
-  office: '/api/office',
+  office: '/api/office', officePreview: '/api/office/preview', officeApply: '/api/office/apply',
   folder: '/api/folder', transfer: '/api/transfer',
   ops: '/api/admin/operations', restart: '/internal/restart', signIn: '/api/auth/token',
   users: '/api/admin/users', skills: '/api/skills', auth: '/api/auth/status',
@@ -90,10 +100,11 @@ export const Failure = {
 } as const;
 export type Failure = typeof Failure[keyof typeof Failure];
 export const Progress = {
+  guidance: 'guidance', sending: 'sending', applied: 'applied',
   delivery: 'delivery', specialist: 'specialist', approval: 'approval',
   dispatch: 'dispatch', accepted: 'accepted', text: 'text', artifact: 'artifact', tool: 'tool',
 } as const;
-export const Action = { cancel: 'cancel', acknowledge: 'acknowledge', events: 'events' } as const;
+export const Action = { guidance: 'guidance', cancel: 'cancel', acknowledge: 'acknowledge', events: 'events' } as const;
 export type Run = DeliverySummary & {
   cursor: number; id: string; taskId: string | null; session: string; prompt: string;
   scheduledAt: number | null; started: number; finished: number | null; status: Task['status'];
@@ -110,4 +121,4 @@ export type Message = { role: typeof Role[keyof typeof Role]; content: string };
 export type SessionPage = { messages: Message[]; next: number | null; skipped: number };
 export type Submission = { id: string; session: string; status: Run['status']; prompt: string; history: SessionPage };
 export type Session = { id: string; title: string; branch?: number };
-export type Frame = { specialist: string } | { text: string } | { id: string } | { error: true };
+export type Frame = { guidance: Guidance } | { specialist: string } | { text: string } | { id: string } | { error: true };

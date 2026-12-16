@@ -1,8 +1,9 @@
 import { Download } from 'lucide-react';
 import { useState } from 'react';
 
-import { Office } from '../contract';
-import { column, type OfficeDocument } from './officeDocument';
+import { Office, type OfficeTarget } from '../contract';
+import { column, type OfficeDocument } from '../officeDocument';
+import { type AssistantProps, OfficeAssistant } from './OfficeAssistant';
 
 const zh = {
   add: '添加段落', duplicate: '复制本页', save: '保存', export: '下载当前版本', paragraph: '段落',
@@ -18,22 +19,30 @@ const en: typeof zh = {
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 
-type Props = { doc: OfficeDocument; modified: boolean; change: () => void; save: () => void; exportFile: () => void };
-export function OfficeEditor({ doc, modified, change, save, exportFile }: Props) {
+type Props = AssistantProps & { doc: OfficeDocument; modified: boolean; change: () => void; save: () => void; exportFile: () => void };
+export function OfficeEditor({ doc, modified, change, save, exportFile, ...assistant }: Props) {
   const [, redraw] = useState(0);
   const [row, setRow] = useState(0);
   const [col, setCol] = useState(0);
   const [offset, move] = useState(0);
+  const [target, focus] = useState<OfficeTarget>();
   const [error, fail] = useState(false);
   const sheet = doc.kind === Office.sheet;
   const slides = doc.kind === Office.slides;
   const paragraphs = sheet ? [] : doc.paragraphs();
+  const original = !target || target.page !== doc.page ? '' : 'cell' in target ? doc.cell(target.cell).value :
+    doc.runs(paragraphs[target.paragraph])[target.run]?.textContent ?? '';
   function go(index: number) {
     try {
       doc.select(index);
+      focus(undefined);
       setRow(0); setCol(0); move(0);
       redraw(n => n + 1); fail(false);
     } catch { fail(true); }
+  }
+  function page(update: (value: number) => void, value: number) {
+    focus(undefined);
+    update(value);
   }
   const columns = Array.from({ length: 8 }, (_, i) => column(col + i));
   return <div className="office" onKeyDown={event => {
@@ -53,13 +62,15 @@ export function OfficeEditor({ doc, modified, change, save, exportFile }: Props)
       </select>}
     </div>
     {error && <em>{t('unsupported')}</em>}
+    <OfficeAssistant {...assistant} key={JSON.stringify([target, modified, assistant.revision])}
+      revision={modified ? null : assistant.revision} target={target} original={original} />
     <small>{t(sheet ? 'sheet' : 'text')}</small>
     {sheet ? <>
       <div className="tools">
-        {t('rows')}<button disabled={!row} onClick={() => setRow(row - 30)}>←</button>
-        <button disabled={row + 30 >= 1048576} onClick={() => setRow(row + 30)}>→</button>
-        {t('columns')}<button disabled={!col} onClick={() => setCol(col - 8)}>←</button>
-        <button disabled={col + 8 >= 16384} onClick={() => setCol(col + 8)}>→</button>
+        {t('rows')}<button disabled={!row} onClick={() => page(setRow, row - 30)}>←</button>
+        <button disabled={row + 30 >= 1048576} onClick={() => page(setRow, row + 30)}>→</button>
+        {t('columns')}<button disabled={!col} onClick={() => page(setCol, col - 8)}>←</button>
+        <button disabled={col + 8 >= 16384} onClick={() => page(setCol, col + 8)}>→</button>
       </div>
       <div className="grid-scroll"><table><thead><tr><th />{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
         <tbody>{Array.from({ length: Math.min(30,1048576-row) }, (_, i) => row + i + 1).map(r =>
@@ -67,6 +78,7 @@ export function OfficeEditor({ doc, modified, change, save, exportFile }: Props)
             const ref = c + r;
             const cell = doc.cell(ref);
             return <td key={ref}><input aria-label={ref} value={cell.value} readOnly={cell.locked}
+              onFocus={() => focus(cell.locked ? undefined : { page: doc.page, cell: ref })}
               maxLength={32767} onChange={e => { doc.setCell(ref,e.target.value); change(); }} /></td>;
           })}</tr>)}</tbody></table></div>
     </> : <>
@@ -77,13 +89,14 @@ export function OfficeEditor({ doc, modified, change, save, exportFile }: Props)
             <small>{t('paragraph')} {offset+i+1}</small>
             {(runs.length ? runs : [null]).map((node,j) => <textarea rows={1} key={j}
               aria-label={t('paragraph') + ' ' + (offset+i+1) + '.' + (j+1)} value={node?.textContent ?? ''}
+              onFocus={() => focus({ page: doc.page, paragraph: offset+i, run: j })}
               onChange={e => { doc.edit(p,j,e.target.value); change(); }} />)}
           </div>;
         })}
       </div>
       {paragraphs.length > 30 && <div className="tools">
-        <button disabled={!offset} onClick={() => move(offset - 30)}>{t('previous')}</button>
-        <button disabled={offset+30 >= paragraphs.length} onClick={() => move(offset + 30)}>{t('next')}</button>
+        <button disabled={!offset} onClick={() => page(move, offset - 30)}>{t('previous')}</button>
+        <button disabled={offset+30 >= paragraphs.length} onClick={() => page(move, offset + 30)}>{t('next')}</button>
       </div>}
     </>}
   </div>;
