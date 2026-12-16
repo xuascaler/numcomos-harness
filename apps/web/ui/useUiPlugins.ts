@@ -10,7 +10,11 @@ async function read(response: Response) {
   if (!Number.isSafeInteger(data?.revision) || data.revision < 0 || typeof data.canManage !== 'boolean'
     || !Array.isArray(data.items) || data.items.length > pluginLimit
     || !data.items.every(item => typeof item?.enabled === 'boolean' && validManifest(item.manifest)
-      && (item.previous === undefined || validManifest(item.previous)))) throw new Error();
+      && (item.previous === undefined || validManifest(item.previous))
+      && (item.unpublished === undefined || typeof item.unpublished === 'boolean')
+      && (item.rollout === undefined || (validManifest(item.rollout?.manifest)
+        && item.rollout.manifest.id === item.manifest.id && typeof item.rollout.included === 'boolean'
+        && Array.isArray(item.rollout.accounts) && Number.isInteger(item.rollout.percent))))) throw new Error();
   return data;
 }
 
@@ -83,6 +87,6 @@ export function useUiPlugins(request: Request, connected: boolean, visible: numb
     channel.current?.postMessage(null);
   }
   const layout = useMemo(() => compose(snapshot?.items ?? []), [snapshot]);
-  return { snapshot, offline, refresh, update, layout };
+  return { snapshot, offline, refresh, update, layout, request };
 }
 export type PluginState = ReturnType<typeof useUiPlugins>;

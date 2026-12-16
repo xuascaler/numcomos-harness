@@ -142,7 +142,7 @@ test('UI releases stay atomic during streaming, survive restart and support roll
   expect((await get(path)).revision).toBe(2);
   const change = async (action: PluginAction, revision: number) => post({ action, revision, id: manifest.id }, path);
   expect((await (await change(PluginAction.disable, 2)).json()).items[0].enabled).toBe(false);
-  expect((await (await change(PluginAction.rollback, 3)).json()).items).toEqual([{ manifest, enabled: false }]);
+  expect((await (await change(PluginAction.rollback, 3)).json()).items).toEqual([{ manifest, enabled: false, latestVersion: '1.1.0' }]);
   expect((await change(PluginAction.rollback, 4)).status).toBe(409);
   expect((await (await change(PluginAction.enable, 4)).json()).items[0].enabled).toBe(true);
   expect((await (await change(PluginAction.remove, 5)).json()).items).toEqual([]);
