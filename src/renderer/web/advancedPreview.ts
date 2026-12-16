@@ -54,7 +54,16 @@ export async function previewHtml(html: string, file: string, read: (path: strin
     } catch { /* Missing assets do not prevent the text from rendering. */ }
   }
   for (const element of Array.from(assets).slice(LIMIT)) element.remove();
-  return sanitizePreview(template.innerHTML);
+  // Only file-backed HTML can opt into the isolated frame. The general
+  // preview URL (including consumers other than HtmlRenderer) stays inert.
+  const interactive = /\.html?$/i.test(file) && template.content.querySelector('script:not([src])');
+  template.content.querySelectorAll('script[src], base, link, meta[http-equiv], iframe, object, embed')
+    .forEach(node => node.remove());
+  const content = template.innerHTML;
+  return {
+    html: sanitizePreview(content),
+    interactiveHtml: interactive ? '<!doctype html>' + content : undefined,
+  };
 }
 
 export function sanitizePreview(html: string) {

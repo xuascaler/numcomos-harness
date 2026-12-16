@@ -3373,6 +3373,10 @@ const CoworkSessionDetail: React.FC<CoworkSessionDetailProps> = ({
 
   const handleOpenHtmlFileInBrowser = useCallback(async (artifact: Artifact) => {
     if (!sessionId || artifact.type !== ArtifactTypeValue.Html || !artifact.filePath) return;
+    if (window.electron?.artifact && 'webWorkspace' in window.electron.artifact) {
+      dispatch(openArtifactPreviewTab({ sessionId, artifactId: artifact.id }));
+      return;
+    }
     reportArtifactPreviewAction({
       actionType: 'open_lobster_browser',
       source: 'artifact_panel',

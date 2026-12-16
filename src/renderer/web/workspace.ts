@@ -101,13 +101,13 @@ function previewBridge() {
         const cwd = agentCwd(agent);
         const file = relativePath(filePath, agent);
         const source = await (await readFile(file, agent)).text();
-        const html = await previewHtml(source, file, async path => {
+        const { html, interactiveHtml } = await previewHtml(source, file, async path => {
           if (agentCwd(agent) !== cwd) throw new Error(OfficeFileError.Forbidden);
           return readFile(path, agent);
         });
         const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
         previews.add(url);
-        return { success: true, sessionId: url, url };
+        return { success: true, sessionId: url, url, interactiveHtml };
       } catch (error) { return failed(error); }
     },
     async destroyPreviewSession(id: string) {

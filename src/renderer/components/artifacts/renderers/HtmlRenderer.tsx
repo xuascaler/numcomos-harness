@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { Artifact } from '@/types/artifact';
 
 import { sanitizePreview } from '../../../web/advancedPreview';
+import InteractivePreview from '../../../web/InteractivePreview';
 
 interface HtmlRendererProps {
   artifact: Artifact;
@@ -24,7 +25,8 @@ function injectHashNavInterceptor(html: string): string {
  * File-based HTML: served via local HTTP server for full Chrome-like fidelity.
  */
 const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) => {
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ url: string; interactiveHtml?: string } | null>(null);
+  const previewUrl = preview?.url;
   const [error, setError] = useState<string | null>(null);
   const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
   const contentVersion = artifact.contentVersion ?? artifact.content;
@@ -46,7 +48,9 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
         }
         if (result.success && result.url && result.sessionId) {
           sessionIdRef.current = result.sessionId;
-          setPreviewUrl(result.url);
+          const interactiveHtml = web && 'interactiveHtml' in result && typeof result.interactiveHtml === 'string'
+            ? result.interactiveHtml : undefined;
+          setPreview({ url: result.url, interactiveHtml });
           setError(null);
         } else {
           setError(result.error || 'Failed to create preview session');
@@ -67,7 +71,7 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
         sessionIdRef.current = null;
       }
     };
-  }, [artifact.filePath, blobRevision]);
+  }, [artifact.filePath, blobRevision, web]);
 
   // Reload iframe when file content changes (triggered by file watcher)
   const prevContentRef = useRef(contentVersion);
@@ -101,6 +105,10 @@ const FileBasedHtmlRenderer: React.FC<{ artifact: Artifact }> = ({ artifact }) =
         Loading...
       </div>
     );
+  }
+
+  if (preview?.interactiveHtml) {
+    return <InteractivePreview key={previewUrl} html={preview.interactiveHtml} fallbackUrl={previewUrl} title={artifact.title} />;
   }
 
   return (

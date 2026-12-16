@@ -604,6 +604,10 @@ export function useHomeArtifactPanel({
 
   const handleOpenHtmlFileInBrowser = useCallback(async (artifact: Artifact) => {
     if (artifact.type !== ArtifactTypeValue.Html || !artifact.filePath) return;
+    if (window.electron?.artifact && 'webWorkspace' in window.electron.artifact) {
+      dispatch(openArtifactPreviewTab({ sessionId: HOME_SESSION_ID, artifactId: artifact.id }));
+      return;
+    }
     reportArtifactPreviewAction({
       actionType: 'open_lobster_browser',
       source: 'artifact_panel',
