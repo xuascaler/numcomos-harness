@@ -13,6 +13,7 @@ import { operations, provision } from './operations';
 import { type Authorize, coordinator, hasRequests, type Lease, Purpose } from './runtimeLease';
 import { singleSignOn } from './sso';
 import { hash, service, type Tenant } from './tenants';
+import { provisionPlugins, sharedPlugins } from './uiPlugins';
 
 type Options = Directory & {
   database: string;
@@ -44,6 +45,7 @@ export async function platform(options: Options) {
     }
     await migrate(tx, options);
     await provision(tx);
+    await provisionPlugins(tx);
   }).catch(async error => {
     await sql.end({ timeout: 1 });
     throw error;
@@ -222,6 +224,10 @@ export async function platform(options: Options) {
       if (path === Route.signIn && req.method === 'POST' && req.headers.authorization) {
         await audit(sql, account.owner, Ops.login, account.owner);
         return reply(200);
+      }
+      if (route === Route.uiPlugins) {
+        return await sharedPlugins(sql, req, account.owner, account.admin,
+          tx => directory.verifyAdmin(tx, req, sso.session(req), account.owner), reply);
       }
       if (path === Route.ops) {
         if (!account.admin) return reply(403);

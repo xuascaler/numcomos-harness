@@ -9,7 +9,7 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /repo/apps/web
 COPY apps/web/package*.json ./
 RUN npm ci
-COPY apps/web/tsconfig.json apps/web/contract.ts ./
+COPY apps/web/tsconfig.json apps/web/contract.ts apps/web/officeDocument.ts apps/web/uiPlugins.ts ./
 COPY apps/web/api ./api
 COPY apps/web/ui ./ui
 COPY src /repo/src

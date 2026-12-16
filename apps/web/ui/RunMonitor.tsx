@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Action, isActive, Progress, Route, type Run, type RunEvent, State } from '../contract';
 import { CollaborationEvent } from './Collaboration';
 import { DeliveryStatus } from './DeliveryStatus';
+import { GuidanceComposer, GuidanceLog } from './Guidance';
+import { OfficeProof } from './OfficeAssistant';
 import { observeHeaders, sampleTime, useVisibleRevision } from './visibility';
 
 const en = {
@@ -33,8 +35,6 @@ const zh: typeof en = {
 };
 export const runLabel = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 type Request = (path: string, init?: RequestInit) => Promise<Response>;
-export const requestKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
-  byte => byte.toString(16).padStart(2, '0')).join('');
 
 function Timeline({ run, request }: { run: Run; request: Request }) {
   const [events, setEvents] = useState<RunEvent[]>([]);
@@ -69,15 +69,21 @@ function Timeline({ run, request }: { run: Run; request: Request }) {
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [request, run.id, run.status, visible]);
+  const evidence = JSON.parse(run.snapshot).evidence;
+  const saved = events.find(event => event.kind === Progress.applied);
   const proof = events.find(e => e.kind === Progress.delivery);
   const verified = proof && JSON.parse(proof.text).fileId;
   return <div className="timeline">
     {failed && <em>{runLabel('failedLoad')}</em>}
     <small>{run.id} · {run.snapshot}</small>
+    {evidence && <OfficeProof evidence={evidence} saved={saved && JSON.parse(saved.text).revision} />}
     {events.filter(e => e.kind === Progress.dispatch || e.kind === Progress.accepted).map(e =>
       <div key={e.seq}>{new Date(e.at).toLocaleTimeString()} {runLabel(e.kind as 'dispatch' | 'accepted')}</div>)}
     {events.filter(e => e.kind === Progress.approval || e.kind === Progress.specialist).map(event =>
       <CollaborationEvent key={event.seq} event={event} />)}
+    <GuidanceLog items={events.filter(e => e.kind === Progress.guidance).map(e => JSON.parse(e.text))} />
+    {run.status === State.running && run.scheduledAt === null && !evidence &&
+      <GuidanceComposer id={run.id} request={request} />}
     {events.filter(e => e.kind === Progress.tool).map(e =>
       <div key={e.seq}>{new Date(e.at).toLocaleTimeString()} {runLabel('tool')} · {e.text}</div>)}
     {events.filter(e => e.kind === Progress.artifact).map(e => {
@@ -167,7 +173,7 @@ export function RunMonitor({ request, view, taskId, clear, changed, onTaskActivi
       <small>{runLabel(!run.taskId ? 'chat' : run.scheduledAt === null ? 'manual' : 'scheduled')}
         {run.started > 0 && ' · ' + new Date(run.started).toLocaleString()}
         {run.finished && run.started > 0 && ' · ' + Math.round((run.finished - run.started) / 1000) + 's'}</small>
-      <div>{run.prompt.slice(0, 120)}</div>
+      <div>{(JSON.parse(run.snapshot).evidence ? JSON.parse(run.prompt).instruction : run.prompt).slice(0, 120)}</div>
       <b>{runLabel(run.status)}{run.failure && ' · ' + runLabel(run.failure)}</b>
       <DeliveryStatus run={run} task={!!run.taskId} />
       {!!run.deleted && run.status === State.done && <small> · {runLabel('removed')}</small>}

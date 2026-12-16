@@ -13,9 +13,11 @@ import { validTeam } from './collaboration';
 import { previewSkill } from './extensions';
 import { sampler } from './metrics';
 import { officeBytes } from './office';
+import { officeEdits } from './officeEdits';
 import { atomic, Conflict, createRuns } from './runs';
 import { sessions } from './sessions';
 import { createTasks } from './tasks';
+import { localPlugins } from './uiPlugins';
 
 type Config = { database: string; token: string; model: string; endpoint: string; key: string; owner?: string };
 const Method = { get: 'GET', post: 'POST', delete: 'DELETE' } as const;
@@ -73,6 +75,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   if (!/^\S{32,}$/.test(config.token) || !config.key || !config.model ||
       !/^https?:$/.test(new URL(config.endpoint).protocol)) throw new Error('Invalid server configuration');
   const db = new DatabaseSync(config.database);
+  const plugins = config.owner ? undefined : localPlugins(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS turns (
       seq INTEGER PRIMARY KEY, session TEXT NOT NULL, prompt TEXT NOT NULL, answer TEXT NOT NULL
@@ -85,6 +88,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   const native = (id: string) => db.prepare('SELECT native FROM native_sessions WHERE session=?').get(id)?.native;
   const provider = process.env.MODEL_PROVIDER_ID || new URL(config.endpoint).origin;
   const runs = createRuns(db, agent, config.model, provider);
+  const edits = agent && officeEdits(db, runs, agent.files);
   const tasks = createTasks(db, runs);
   const sample = sampler(db, agent?.files.root ?? '.', runs.quota.status);
   const defaultModel = config.model;
@@ -113,6 +117,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       const events = runs.events(id, after);
       for (const event of events) {
         after = event.seq;
+        if (event.kind === Progress.guidance) await send(res, { guidance: JSON.parse(event.text) }, signal);
         if (event.kind === Progress.specialist) await send(res, { specialist: event.text }, signal);
         if (event.kind === Progress.text) await send(res, { text: event.text }, signal);
       }
@@ -242,6 +247,14 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
           .get(State.running, State.cancelling)?.n,
       });
       const path = new URL(url, 'http://localhost');
+      if (path.pathname === Route.uiPlugins) {
+        if (!plugins) return reply(403);
+        if (method === Method.get) return plugins.get(url, reply);
+        if (method !== Method.post) return reply(405);
+        const data = JSON.parse((await bytes(req, 65536)).toString());
+        const result = atomic(db, () => plugins.update(data));
+        return reply(result.status, result.snapshot);
+      }
       const parts = path.pathname.split('/');
       const taskId = path.pathname.startsWith(Route.tasks + '/') && parts[4] === 'runs' ? parts[3] : null;
       const key = req.headers['idempotency-key'];
@@ -275,6 +288,11 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
             failure: run.failure, delivery: run.delivery, denied: run.denied, timeouts: run.timeouts,
             events: runs.events(run.id, after) });
         }
+        if (method === Method.post && agent && parts[4] === Action.guidance && parts.length === 5) {
+          if (!key) return reply(400);
+          const input = await body(req);
+          return reply(202, runs.guide(run.id, key, input?.text));
+        }
         if (method === Method.post && agent && parts[4] === Action.cancel) {
           runs.cancel(run);
           return reply(202);
@@ -283,6 +301,19 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
           runs.acknowledge(run);
           return reply(204);
         }
+      }
+      if (edits && method === Method.post && url === Route.officePreview) {
+        if (!key) return reply(400);
+        if (busy >= 8) return reply(429);
+        busy++;
+        counted = true;
+        return reply(200, await edits.preview(await body(req), key));
+      }
+      if (edits && method === Method.post && url === Route.officeApply) {
+        const file = edits.apply(await body(req));
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'x-office-version': digest(file).toString('hex') });
+        res.end(file);
+        return;
       }
       if (agent && path.pathname === Route.office) {
         const name = path.searchParams.get('name') ?? '';

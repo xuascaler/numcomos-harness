@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Extension, ExtensionAction as Action, type ExtensionItem, Management, Route, type Skill } from '../contract';
 
 const en = {
-  mcp: 'MCP marketplace', skill: 'Install Skills', installed: 'Installed', all: 'All', refresh: 'Refresh',
+  plugins: 'UI plugins', mcp: 'MCP marketplace', skill: 'Install Skills', installed: 'Installed', all: 'All', refresh: 'Refresh',
   search: 'Search by name, description or tool', fixed: 'Managed', tools: 'Approved tools',
   install: 'Install', remove: 'Uninstall', enable: 'Enable', disable: 'Disable', update: 'Update',
   active: 'Enabled', inactive: 'Disabled', changed: 'Review new permissions', shared: 'Shared', personal: 'Personal',
@@ -16,7 +16,7 @@ const en = {
   switch: 'Switch version', conflict: 'Choose a different version to replace this Skill.', failed: 'Shared Skills unavailable',
 };
 const zh: typeof en = {
-  mcp: 'MCP 市场', skill: 'Skills 安装中心', installed: '已安装', all: '全部', refresh: '刷新',
+  plugins: '界面插件', mcp: 'MCP 市场', skill: 'Skills 安装中心', installed: '已安装', all: '全部', refresh: '刷新',
   search: '按名称、简介或工具搜索', fixed: '管理员预置', tools: '授权工具',
   install: '安装', remove: '卸载', enable: '启用', disable: '停用', update: '更新',
   active: '已启用', inactive: '已停用', changed: '需确认新权限', shared: '共享', personal: '个人',
@@ -29,9 +29,9 @@ const zh: typeof en = {
   switch: '切换版本', conflict: '请更换版本号后再替换此技能。', failed: '暂时无法加载共享技能',
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
-type Props = { request: (url: string, init?: RequestInit) => Promise<Response>; managed: boolean; disabled: boolean };
+type Props = { openPlugins: () => void; request: (url: string, init?: RequestInit) => Promise<Response>; managed: boolean; disabled: boolean };
 type Preview = { name?: string; version?: string; content: string; digest: string };
-export function Extensions({ request, managed, disabled }: Props) {
+export function Extensions({ request, managed, disabled, openPlugins }: Props) {
   const [kind, select] = useState<ExtensionItem['kind']>(Extension.mcp);
   const [items, setItems] = useState<ExtensionItem[]>([]);
   const [shared, setShared] = useState<Skill[]>([]);
@@ -77,7 +77,7 @@ export function Extensions({ request, managed, disabled }: Props) {
     <div className="tools">{Object.values(Extension).map(key =>
       <button key={key} aria-current={kind === key} onClick={() => {
         select(key); search(''); filter(false); report('');
-      }}>{t(key)}</button>)}</div>
+      }}>{t(key)}</button>)}<button onClick={openPlugins}>{t('plugins')}</button></div>
     <input type="search" placeholder={t('search')} value={query} onChange={e => search(e.target.value)} />
     <div className="tools">
       <button aria-current={!only} onClick={() => filter(false)}>{t('all')}</button>

@@ -141,3 +141,12 @@ em { color:var(--hot) }
 .approval pre { white-space:pre-wrap; overflow:auto; max-height:16vh; background:var(--rail); padding:10px; border-radius:8px }
 .approval button { margin-right:8px }
 .studio .collaboration+.composer { margin-top:4px }
+.guidance-log { border-left:3px solid var(--accent); padding:4px 12px; margin-bottom:12px; overflow-wrap:anywhere; white-space:pre-wrap; font-size:14px }
+.guidance-log b { color:var(--hot); margin-right:6px }
+.studio .steer .tools button:first-child:not(:only-child) { background:var(--rail); color:var(--ink); margin-left:0 }
+.studio .timeline .steer { width:100%; margin:8px 0; padding:8px }
+.office-ai { border:1px solid var(--line); border-radius:12px; margin:12px 0; padding:12px }
+.office-ai small,.office-proof small { display:block; overflow-wrap:anywhere }
+.office-ai pre { border-radius:8px; background:var(--rail); padding:8px; margin:6px 0; max-height:16vh; overflow-wrap:anywhere; white-space:pre-wrap }
+.office-ai .replacement { background:var(--tint) }
+.office-ai [role=alert] { display:block; margin-top:6px; color:var(--hot) }

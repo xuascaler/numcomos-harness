@@ -1,11 +1,13 @@
 import { Maximize2, Minimize2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { type Ref, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 import { Route, State, type Task } from '../contract';
+import { Tab } from '../uiPlugins';
 import { DeliveryStatus } from './DeliveryStatus';
 import { Extensions } from './Extensions';
 import { Files } from './Files';
-import { requestKey, runLabel, RunMonitor } from './RunMonitor';
+import { requestKey } from './operationId';
+import { runLabel, RunMonitor } from './RunMonitor';
 
 const en = {
   extensions: 'Extensions', expand: 'Expand', shrink: 'Restore',
@@ -31,8 +33,9 @@ const zh: typeof en = {
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 
-const Tab = { files: 'files', tasks: 'tasks', runs: 'runs', extensions: 'extensions' } as const;
-export function Console({ request, view, visible, close, reference, disabled, managed, onTaskActivity }: {
+export function Console({ request, view, visible, close, reference, disabled, managed, onTaskActivity, openTab, openPlugins }: {
+  openPlugins: () => void;
+  openTab: Ref<(tab: Tab) => void>;
   onTaskActivity: (active: boolean) => void;
   managed: boolean;
   request: (path: string, init?: RequestInit) => Promise<Response>;
@@ -43,6 +46,8 @@ export function Console({ request, view, visible, close, reference, disabled, ma
   const [tab, switchTab] = useState<keyof typeof Tab>(Tab.files);
   const [wide, expand] = useState(false);
   const [history, setHistory] = useState('');
+  function navigate(key: Tab) { switchTab(key); setHistory(''); }
+  useImperativeHandle(openTab, () => navigate, []);
   function inspect(id: string) { setHistory(id); switchTab(Tab.runs); }
   const manualKey = useRef(new Map<string, string>());
   const [tasks, schedule] = useState<Task[]>([]);
@@ -80,12 +85,12 @@ export function Console({ request, view, visible, close, reference, disabled, ma
   return <div hidden={!visible} className={wide ? 'dock wide' : 'dock'}>
     <div className="tools dock-tabs">
       {Object.values(Tab).map(key => <button key={key} aria-current={tab === key}
-        onClick={() => { switchTab(key); setHistory(''); }}>{t(key)}</button>)}
+        onClick={() => navigate(key)}>{t(key)}</button>)}
       <button title={t(wide ? 'shrink' : 'expand')} onClick={() => expand(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</button>
       <button title={t('close')} onClick={close}><X /></button>
     </div>
     <div hidden={tab !== Tab.files}><Files disabled={disabled} request={request} visible={visible && tab === Tab.files} reference={reference} /></div>
-    {visible && tab === Tab.extensions && <Extensions managed={managed} request={request} disabled={disabled} />}
+    {visible && tab === Tab.extensions && <Extensions openPlugins={openPlugins} managed={managed} request={request} disabled={disabled} />}
     {visible && tab === Tab.runs && <RunMonitor onTaskActivity={onTaskActivity} key={history} request={request} taskId={history}
       clear={() => inspect('')} changed={refresh} view={id => { if (!disabled) view(id); }} />}
     <div hidden={tab !== Tab.tasks}>
