@@ -43,3 +43,32 @@
 .extensions>.tools { flex-wrap:wrap }
 .plugin-manager output { display:block; position:sticky; bottom:0; background:var(--paper); color:var(--hot) }
 .plugin-manager output:not(:empty) { padding:10px 0 }
+.release-tools { flex:1 1 100%; min-width:0 }
+.release-head { display:flex; justify-content:space-between; align-items:baseline; gap:6px; flex-wrap:wrap }
+.release-head strong { margin:0; font-size:14px; color:var(--hot) }
+.release-history,.audience-form,.rollout-summary { margin:8px 0; padding:12px; background:var(--rail); border:1px solid var(--line); border-radius:12px }
+.rollout-summary { background:var(--tint); border-color:transparent; border-left:4px solid var(--accent) }
+.release-row { padding:10px 0 4px; margin-top:8px; border-top:1px solid var(--line) }
+.version-diff>div { max-height:26vh; overflow:auto }
+.version-diff table { table-layout:fixed; width:100%; text-align:left; border-collapse:collapse; font-size:13px }
+.version-diff td,.version-diff th { padding:6px; border:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere }
+.version-diff td { background:var(--paper); white-space:pre-wrap }
+.version-diff td:last-child { background:var(--tint) }
+.version-diff tr>th:first-child { width:22% }
+.release-row summary { cursor:pointer; color:var(--hot) }
+.release-row pre { padding:10px; border-radius:8px; max-height:25vh; background:var(--paper); overflow:auto; font-size:12px }
+.audience-form>label { display:block; font-weight:600; margin-top:8px }
+.audience-form input { accent-color:var(--accent) }
+.audience-form input[type=range] { padding:0; cursor:pointer }
+.audience-form input[type=search] { font-weight:400; padding:8px 10px; background:var(--paper) }
+.audience-list,.pinned-accounts { max-height:22vh; overflow:auto; margin:8px 0 }
+.audience-list label { display:flex; gap:8px; padding:6px; align-items:center; cursor:pointer; border-radius:8px }
+.audience-list label:hover { background:var(--chip) }
+.audience-list span { flex:1; min-width:0 }
+.audience-list small,.pinned-accounts .unavailable { color:var(--hot) }
+.audience-list input[type=checkbox] { flex:none; width:16px; height:16px; margin:0 }
+@media(max-width:520px) {
+  .plugin-manager { padding-inline:12px }
+  .release-history,.audience-form,.rollout-summary { padding:8px }
+  .plugin-manager .tools { gap:2px }
+}

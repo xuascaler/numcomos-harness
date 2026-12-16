@@ -5,7 +5,7 @@ import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 
 import { Route } from '../contract';
-import { compose, Density, type Manifest, newer, Palette, PluginAction as Action, revisionKey, Slot, type Snapshot, Tab, validManifest, Widget } from '../uiPlugins';
+import { compose, Density, type Manifest, newer, Palette, PluginAction as Action, PluginQuery, revisionKey, Slot, type Snapshot, Tab, validManifest, Widget } from '../uiPlugins';
 import { platform } from './platform';
 import { hash } from './tenants';
 
@@ -86,6 +86,46 @@ test.skipIf(!database)('two controllers serialize UI publications, filter previo
     const events = await sql`SELECT action,target FROM lobster_audit WHERE actor=${admin} ORDER BY id`;
     expect(events).toHaveLength(4);
     expect(events[1]).toEqual({ action: 'ui-plugin.publish', target: id + '@1.3.0' });
+    const preview = async (account: string, query: string) => {
+      const base = 'http://127.0.0.1:' + (managers[0].server.address() as AddressInfo).port;
+      return fetch(base + Route.uiPlugins + '?' + query + '=' + id, {
+        headers: { authorization: 'Bearer ' + secret + account },
+      });
+    };
+    expect((await preview(user, PluginQuery.history)).status).toBe(403);
+    expect((await preview(user, PluginQuery.audience)).status).toBe(403);
+    const eligible = await (await preview(admin, PluginQuery.audience)).json();
+    expect(eligible.map((a: { owner: string }) => a.owner)).toEqual([admin, user]);
+    expect(eligible[0].bucket).toBeLessThan(100);
+    expect(JSON.stringify(eligible)).not.toContain(secret);
+    expect((await first(admin, { ...publish, revision: revision + 4 })).status).toBe(200);
+    const stage = { action: Action.stage, revision: revision + 5, manifest: next, audience: { percent: 0, accounts: [admin] } };
+    expect((await first(admin, { ...stage, audience: { percent: 0, accounts: ['absent'] } })).status).toBe(400);
+    const trial = await (await first(admin, stage)).json();
+    expect(trial.items.at(-1).rollout.included).toBe(true);
+    const outside: Snapshot = await (await second(user)).json();
+    expect(outside.items.at(-1)).toEqual({ enabled: true, manifest: publish.manifest });
+    expect(JSON.stringify(outside)).not.toContain(admin);
+    expect((await second(user, { action: Action.promote, id, version: next.version, revision: trial.revision })).status).toBe(403);
+    const expand = { action: Action.audience, id, version: next.version, revision: trial.revision,
+      audience: { percent: 0, accounts: [user] } };
+    const adjusted = await (await second(admin, expand)).json();
+    expect(adjusted.items.at(-1).rollout.included).toBe(false);
+    const inside: Snapshot = await (await first(user, undefined, revisionKey(outside))).json();
+    expect(inside.items.at(-1)).toEqual({ enabled: true, manifest: next });
+    expect((await second(user, undefined, revisionKey(inside))).status).toBe(204);
+    const promote = { action: Action.promote, id, version: next.version, revision: adjusted.revision };
+    const race = await Promise.all([first(admin, promote), second(admin, { ...promote, action: Action.withdraw })]);
+    expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+    const history = await (await preview(admin, PluginQuery.history)).json();
+    expect(history.releases.map((r: { manifest: Manifest }) => r.manifest)).toEqual([next, publish.manifest]);
+    expect(history.releases[0].actor).toBe(admin);
+    const audit = await sql`SELECT action,target FROM lobster_audit WHERE actor=${admin} ORDER BY id`;
+    expect(audit).toHaveLength(8);
+    expect(audit[5].target).toContain(admin);
+    expect(audit[6].target).toContain(user);
+    expect((await first(admin, { action: Action.remove, id, revision: history.revision })).status).toBe(200);
+    expect((await preview(admin, PluginQuery.history)).status).toBe(404);
     expect(address).not.toHaveBeenCalled();
   } finally {
     for (const manager of managers) {

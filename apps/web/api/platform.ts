@@ -32,6 +32,7 @@ export async function platform(options: Options) {
   const sql = postgres(options.database, { max: 12, connect_timeout: 5, onnotice: () => {} });
   const sso = singleSignOn(sql, options.oidc);
   const directory = center(sql, options);
+  const owners = options.users.map(user => user.id);
   const notify = notifier(sql, options.webhook);
   await sql.begin(async tx => {
     await tx`SELECT pg_advisory_xact_lock(185320617)`;
@@ -226,7 +227,7 @@ export async function platform(options: Options) {
         return reply(200);
       }
       if (route === Route.uiPlugins) {
-        return await sharedPlugins(sql, req, account.owner, account.admin,
+        return await sharedPlugins(sql, req, account.owner, account.admin, owners,
           tx => directory.verifyAdmin(tx, req, sso.session(req), account.owner), reply);
       }
       if (path === Route.ops) {

@@ -6,9 +6,15 @@ import { createPortal } from 'react-dom';
 
 import { Density, type Label, type Manifest, manifestLimit, newer, Palette, PluginAction as Action, pluginLimit, Slot, Tab, validManifest, Widget, Width } from '../uiPlugins';
 import { download } from './download';
+import { type Modify, ReleaseTools, StageButton } from './PluginReleases';
 import type { PluginState } from './useUiPlugins';
 
 const en = {
+  stage: 'Start rollout', audience: 'Adjust audience', promote: 'Release to everyone', withdraw: 'Withdraw rollout', restore: 'Make stable',
+  managed: 'Release to selected accounts or the entire organization.', stable: 'Stable', pending: 'Not yet released to everyone',
+  rolling: 'Finish or withdraw the active rollout first.', clear: 'This removes all retained versions.',
+  restricted: 'Only accounts in this audience will use the trial version.', pins: 'Additional accounts',
+  invalidAudience: 'Check the audience and account status, then retry.',
   plugins: 'UI plugins', close: 'Close', revision: 'Revision', refresh: 'Refresh', loading: 'Loading…',
   offline: 'Sync failed. Retrying automatically.', global: 'Changes apply to everyone in this deployment.',
   personal: 'Changes apply to all sessions on this server.', read: 'Your administrator manages these plugins.',
@@ -17,7 +23,7 @@ const en = {
   enabled: 'Enabled', disabled: 'Disabled', publish: 'Publish', upgrade: 'Update', manifest: 'Plugin manifest',
   cancel: 'Cancel', new: 'Install a plugin', saved: 'Changes applied', error: 'Operation failed. Check permissions and retry.',
   confirm: 'Apply this change?', discard: 'Replace the current draft?', invalid: 'Invalid manifest. Check the JSON, supported fields and size.',
-  conflict: 'Plugins changed. Review the current list before retrying.', higher: 'Use a version higher than the installed version.',
+  conflict: 'Plugins changed. Review the current list before retrying.', higher: 'Use a version higher than all previous releases.',
   limit: 'Plugin limit reached.', help: 'JSON up to 16 KiB. Prompt shortcuts insert text for review. Later installations take precedence for each appearance setting.',
   sidebar: 'Sidebar', banner: 'Banner', welcome: 'Welcome', composer: 'Composer', insert: 'Insert draft', open: 'Open workspace',
   appearance: 'Appearance', original: 'Original', blue: 'Blue', teal: 'Teal', plum: 'Plum', compact: 'Compact', wide: 'Wide', normal: 'Normal',
@@ -26,6 +32,11 @@ const en = {
   stale: 'The plugin list changed while you were editing.', review: 'Use current revision',
 };
 const zh: typeof en = {
+  stage: '开始灰度', audience: '调整灰度范围', promote: '全量发布', withdraw: '撤回灰度', restore: '设为稳定版',
+  managed: '可按账号或比例灰度发布，也可以直接全量发布。', stable: '稳定版', pending: '未全量发布',
+  rolling: '请先全量发布或撤回正在灰度的版本。', clear: '卸载会删除该插件的全部历史版本。',
+  restricted: '灰度版仅对选定范围的账号生效。', pins: '额外指定账号',
+  invalidAudience: '请核对灰度范围和账号启用状态后重试。',
   plugins: '界面插件', close: '关闭', revision: '配置版本', refresh: '刷新', loading: '加载中…',
   offline: '同步失败，正在自动重试。', global: '发布后对本企业所有用户生效。', personal: '变更对本服务的所有会话生效。', read: '界面插件由企业管理员管理。',
   empty: '尚未安装界面插件。', sample: '载入示例', import: '导入 JSON', export: '导出',
@@ -33,7 +44,7 @@ const zh: typeof en = {
   enabled: '已启用', disabled: '已停用', publish: '发布', upgrade: '更新', manifest: '插件清单',
   cancel: '取消', new: '安装插件', saved: '变更已生效', error: '操作失败，请检查权限后重试。',
   confirm: '确认应用这项变更？', discard: '替换正在编辑的内容？', invalid: '插件清单无效，请检查 JSON、支持的字段和大小。',
-  conflict: '插件列表已变化，请核对后重试。', higher: '请使用高于已安装版本的版本号。',
+  conflict: '插件列表已变化，请核对后重试。', higher: '请使用高于所有已发布版本的版本号。',
   limit: '已达到插件数量上限。', help: 'JSON 上限为 16 KiB。提示词只填入草稿，发送前可修改。外观设置冲突时，后安装的插件优先。',
   sidebar: '侧栏', banner: '公告栏', welcome: '欢迎区', composer: '输入区', insert: '插入草稿', open: '打开工作台',
   appearance: '外观', original: '默认', blue: '海蓝', teal: '青绿', plum: '梅紫', compact: '紧凑', wide: '宽屏', normal: '常规',
@@ -102,7 +113,7 @@ function AppearanceEditor({ manifest, change }: { manifest: Manifest; change: (v
 export function PluginManager({ state, managed, standalone, opener }: {
   state: PluginState; managed: boolean; standalone?: boolean; opener?: Ref<() => void>;
 }) {
-  const { snapshot, offline, update, refresh } = state;
+  const { snapshot, offline, update, refresh, request } = state;
   const modal = useRef<HTMLDialogElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const [draft, edit] = useState<{ text: string; revision: number }>();
@@ -116,30 +127,41 @@ export function PluginManager({ state, managed, standalone, opener }: {
   const manifest = draft && parseManifest(draft.text);
   const current = snapshot?.items.find(p => p.manifest.id === manifest?.id);
   const stale = draft && draft.revision !== snapshot?.revision;
-  const issue = !manifest ? t('invalid') : current ? !newer(manifest.version, current.manifest.version) && t('higher')
+  const issue = !manifest ? t('invalid') : current?.rollout ? t('rolling')
+    : current ? !newer(manifest.version, current.latestVersion ?? current.manifest.version) && t('higher')
     : snapshot && snapshot.items.length >= pluginLimit && t('limit');
   function start(text: string) {
     if (!snapshot || (draft?.text && !confirm(t('discard')))) return;
     edit({ text, revision: snapshot.revision });
     report('');
   }
-  async function change(action: Action, item: Manifest) {
+  const change: Modify = async (action, item, options) => {
+    const audience = options?.audience;
+    const uploading = action === Action.publish || (action === Action.stage && !options?.historical);
+    const versioned = action === Action.restore || action === Action.promote || action === Action.withdraw
+      || action === Action.audience || action === Action.stage;
+    const scope = audience ? t('restricted') + ' ' + audience.percent + '% · ' + t('pins') + ' ' + audience.accounts.length
+      : action === Action.withdraw ? t('withdraw') : t(managed ? 'global' : 'personal');
     const title = (action === Action.publish && current ? t('upgrade') : t(action)) + ' · ' + item.id + ' ' + item.version;
-    if (!confirm(title + '\n' + t(managed ? 'global' : 'personal') + '\n' + t('confirm'))) return;
+    if (!confirm(title + '\n' + scope + '\n' + (action === Action.remove ? t('clear') + '\n' : '') + t('confirm'))) return;
     wait(true);
     report('');
     try {
-      await update(action === Action.publish ? { action, manifest: item } : { action, id: item.id });
-      if (action === Action.publish) edit(undefined);
+      await update({ action, audience, ...(uploading ? { manifest: item }
+        : { id: item.id, version: versioned ? item.version : undefined }) });
+      if (uploading) edit(undefined);
       report(t('saved'));
     } catch (error) {
-      report(t(error instanceof Response && error.status === 409 ? 'conflict' : 'error'));
+      report(t(error instanceof Response && error.status === 409 ? 'conflict'
+        : audience && error instanceof Response && error.status === 400 ? 'invalidAudience' : 'error'));
       refresh();
     } finally { wait(false); }
-  }
+  };
+  const publish = <button className="publish" disabled={!!issue || stale} onClick={() => manifest && change(Action.publish, manifest)}>
+    {t(current ? 'upgrade' : 'publish')}</button>;
   return <>
     <button type="button" title={t('plugins')} aria-label={t('plugins')} onClick={open}><Puzzle />{standalone && t('plugins')}</button>
-    {createPortal(<dialog className="plugin-manager" ref={modal} aria-label={t('plugins')}>
+    {createPortal(<dialog className="plugin-manager" ref={modal} aria-label={t('plugins')} onClickCapture={() => report('')}>
       <div className="tools"><b>{t('plugins')}</b>
         <small>{snapshot ? t('revision') + ' ' + snapshot.revision : !offline && t('loading')}</small>
         <button onClick={refresh}>{t('refresh')}</button>
@@ -147,18 +169,23 @@ export function PluginManager({ state, managed, standalone, opener }: {
       </div>
       {offline && <em role="alert">{t('offline')}</em>}
       {snapshot && <fieldset disabled={busy}>
-        <p>{t(!snapshot.canManage ? 'read' : managed ? 'global' : 'personal')}</p>
+        <p>{t(!snapshot.canManage ? 'read' : managed ? 'managed' : 'personal')}</p>
         {!snapshot.items.length && <p>{t('empty')}</p>}
-        {snapshot.items.map(({ manifest: m, enabled, previous }) => <div className="plugin-entry" key={m.id}>
-          <div><b>{label(m.name)}</b> · {t(enabled ? 'enabled' : 'disabled')}<br/><small>{m.id} · {m.version}</small></div>
+        {snapshot.items.map(plugin => {
+          const { manifest: m, enabled, previous, rollout, unpublished, latestVersion } = plugin;
+          return <div className="plugin-entry" key={m.id}>
+          <div><b>{label(m.name)}</b> · {t(enabled ? 'enabled' : 'disabled')}<br/><small>{m.id} · {unpublished ? t('pending') : (snapshot.canManage ? t('stable') + ' ' : '') + m.version}</small></div>
           {snapshot.canManage && <div>
-            <button onClick={() => start(JSON.stringify(nextVersion(m), null, 2))}>{t('edit')}</button>
+            <button disabled={!!rollout} onClick={() => start(JSON.stringify(nextVersion({ ...m, version: latestVersion ?? m.version }), null, 2))}>{t('edit')}</button>
             <button onClick={() => download(m.id + '.json', new Blob([JSON.stringify(m)], { type: 'application/json' }))}>{t('export')}</button>
             <button onClick={() => change(enabled ? Action.disable : Action.enable, m)}>{t(enabled ? 'disable' : 'enable')}</button>
-            {previous && <button onClick={() => change(Action.rollback, previous)}>{t('rollback')} {previous.version}</button>}
-            <button onClick={() => change(Action.remove, m)}>{t('remove')}</button>
+            {previous && !rollout && <button onClick={() => change(Action.rollback, previous)}>{t('rollback')} {previous.version}</button>}
+            <button disabled={!!rollout} onClick={() => change(Action.remove, m)}>{t('remove')}</button>
           </div>}
-        </div>)}
+          {snapshot.canManage && <ReleaseTools key={snapshot.revision} request={request} change={change}
+            revision={snapshot.revision} plugin={plugin} managed={managed} />}
+        </div>;
+        })}
         {snapshot.canManage && <>
           <p><small>{t('help')}</small></p>
           <button onClick={() => start(JSON.stringify({
@@ -194,8 +221,9 @@ export function PluginManager({ state, managed, standalone, opener }: {
             </div>}
             {issue && draft.text && <em>{issue}</em>}
             {stale && <div><em>{t('stale')}</em><button onClick={() => edit({ ...draft, revision: snapshot.revision })}>{t('review')}</button></div>}
-            <div><button className="publish" disabled={!!issue || stale} onClick={() => manifest && change(Action.publish, manifest)}>
-              {t(current ? 'upgrade' : 'publish')}</button><button onClick={() => edit(undefined)}>{t('cancel')}</button></div>
+            <div>{managed && manifest ? <StageButton key={snapshot.revision} request={request} manifest={manifest}
+              change={change} disabled={!!issue || stale}>{publish}</StageButton> : publish}
+              <button onClick={() => edit(undefined)}>{t('cancel')}</button></div>
           </div>}
         </>}
       </fieldset>}

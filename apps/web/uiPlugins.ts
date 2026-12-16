@@ -8,9 +8,13 @@ export const Palette = { teal: 'teal', blue: 'blue', plum: 'plum', original: 'or
 export const Density = { compact: 'compact', normal: 'normal' } as const;
 export const Width = { wide: 'wide', normal: 'normal' } as const;
 export const PluginAction = {
+  stage: 'stage', audience: 'audience', promote: 'promote', withdraw: 'withdraw', restore: 'restore',
   publish: 'publish', enable: 'enable', disable: 'disable', rollback: 'rollback', remove: 'remove',
 } as const;
 export type PluginAction = typeof PluginAction[keyof typeof PluginAction];
+export const historyLimit = 20;
+export const audienceLimit = 128;
+export const PluginQuery = { history: 'history', audience: 'audience' } as const;
 export const manifestLimit = 16384;
 export const pluginLimit = 12;
 export type Label = string | { zh: string; en: string };
@@ -29,7 +33,25 @@ export type Manifest = {
   apiVersion: 1; id: string; version: string; name: Label;
   appearance?: Appearance; widgets?: Item[];
 };
-export type Plugin = { manifest: Manifest; enabled: boolean; previous?: Manifest };
+export type Audience = { percent: number; accounts: string[] };
+export type AudienceMember = { owner: string; label: string | null; bucket: number };
+export type Release = { manifest: Manifest; actor: string | null; created: number | null };
+export type Plugin = {
+  manifest: Manifest; enabled: boolean; previous?: Manifest;
+  latestVersion?: string; unpublished?: boolean;
+  rollout?: Audience & { manifest: Manifest; included: boolean };
+};
+export function inAudience(member: AudienceMember, audience: Audience) {
+  return member.bucket < audience.percent || audience.accounts.includes(member.owner);
+}
+export function activeManifest(plugin: Plugin) {
+  if (!plugin.enabled) return;
+  if (plugin.rollout?.included) return plugin.rollout.manifest;
+  return plugin.unpublished ? undefined : plugin.manifest;
+}
+export function validPluginId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z][a-z0-9-]{0,47}$/.test(value);
+}
 export type Snapshot = { revision: number; canManage: boolean; items: Plugin[] };
 
 function fields(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -55,7 +77,7 @@ function widget(item: unknown) {
 export function validManifest(value: unknown): value is Manifest {
   if (!fields(value, ['apiVersion', 'id', 'version', 'name', 'appearance', 'widgets'])
     || value.apiVersion !== 1 || !label(value.name, 64)
-    || typeof value.id !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(value.id)
+    || !validPluginId(value.id)
     || typeof value.version !== 'string' || !/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(value.version)) return false;
   const { appearance: a, widgets } = value;
   if (a !== undefined && (!fields(a, ['palette', 'density', 'width', 'welcome'])
@@ -74,8 +96,9 @@ export function newer(version: string, current: string) {
 export function compose(items: Plugin[]) {
   const appearance: Appearance = {};
   const widgets: { key: string; name: Label; item: Item }[] = [];
-  for (const { enabled, manifest } of items) {
-    if (!enabled) continue;
+  for (const plugin of items) {
+    const manifest = activeManifest(plugin);
+    if (!manifest) continue;
     Object.assign(appearance, manifest.appearance);
     manifest.widgets?.forEach((item, i) => widgets.push({ key: manifest.id + '-' + i, name: manifest.name, item }));
   }

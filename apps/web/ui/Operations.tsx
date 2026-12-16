@@ -7,6 +7,8 @@ import { Providers } from './Providers';
 import { useVisibleRevision } from './visibility';
 
 const en = {
+  'ui-plugin.stage': 'Start UI rollout', 'ui-plugin.audience': 'Adjust UI audience', 'ui-plugin.promote': 'Promote UI release',
+  'ui-plugin.withdraw': 'Withdraw UI rollout', 'ui-plugin.restore': 'Restore UI release',
   'ui-plugin.publish': 'Publish UI plugin', 'ui-plugin.enable': 'Enable UI plugin', 'ui-plugin.disable': 'Disable UI plugin',
   'ui-plugin.rollback': 'Roll back UI plugin', 'ui-plugin.remove': 'Uninstall UI plugin',
   queue: 'Model slots', queued: 'Queued', polls: 'Polls / while asleep', source: 'Provider', admitted: 'Turns admitted',
@@ -39,6 +41,8 @@ const en = {
   revoke: 'Revoke credentials', install: 'Install', remove: 'Uninstall', publish: 'Publish', retire: 'Withdraw',
 };
 const zh: typeof en = {
+  'ui-plugin.stage': '灰度发布界面插件', 'ui-plugin.audience': '调整灰度范围', 'ui-plugin.promote': '全量发布界面插件',
+  'ui-plugin.withdraw': '撤回灰度版', 'ui-plugin.restore': '恢复界面插件历史版本',
   'ui-plugin.publish': '发布界面插件', 'ui-plugin.enable': '启用界面插件', 'ui-plugin.disable': '停用界面插件',
   'ui-plugin.rollback': '回滚界面插件', 'ui-plugin.remove': '卸载界面插件',
   queue: '模型并发', queued: '排队中', polls: '观察请求 / 休眠期间', source: '供应商', admitted: '获准轮次',
