@@ -1,15 +1,19 @@
 import './plugins.css';
 
 import { ArrowUpRight, Plus, Puzzle, X } from 'lucide-react';
-import { type Ref, useCallback, useImperativeHandle, useRef, useState } from 'react';
+import { Component, type ReactNode, type Ref, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { Density, type Label, type Manifest, manifestLimit, newer, Palette, PluginAction as Action, pluginLimit, Slot, Tab, validManifest, Widget, Width } from '../uiPlugins';
+import { Density, type Label, type Manifest, manifestLimit, newer, Palette, PluginAction as Action, pluginLimit, Signal, Slot, Tab, validManifest, Widget, Width } from '../uiPlugins';
 import { download } from './download';
+import { PluginDesigner } from './PluginDesigner';
+import { Feedback, HealthPanel } from './PluginHealth';
 import { type Modify, ReleaseTools, StageButton } from './PluginReleases';
 import type { PluginState } from './useUiPlugins';
 
 const en = {
+  bytes: 'Bytes', size: 'Manifest exceeds 16 KiB. Shorten the text or remove widgets.',
+  auto: 'Auto rollback enabled', broken: 'Plugin widget unavailable',
   stage: 'Start rollout', audience: 'Adjust audience', promote: 'Release to everyone', withdraw: 'Withdraw rollout', restore: 'Make stable',
   managed: 'Release to selected accounts or the entire organization.', stable: 'Stable', pending: 'Not yet released to everyone',
   rolling: 'Finish or withdraw the active rollout first.', clear: 'This removes all retained versions.',
@@ -32,6 +36,8 @@ const en = {
   stale: 'The plugin list changed while you were editing.', review: 'Use current revision',
 };
 const zh: typeof en = {
+  bytes: '字节', size: '插件清单超过 16 KiB，请缩短文本或减少组件。',
+  auto: '已开启自动回滚', broken: '插件组件暂不可用',
   stage: '开始灰度', audience: '调整灰度范围', promote: '全量发布', withdraw: '撤回灰度', restore: '设为稳定版',
   managed: '可按账号或比例灰度发布，也可以直接全量发布。', stable: '稳定版', pending: '未全量发布',
   rolling: '请先全量发布或撤回正在灰度的版本。', clear: '卸载会删除该插件的全部历史版本。',
@@ -116,18 +122,24 @@ export function PluginManager({ state, managed, standalone, opener }: {
   const { snapshot, offline, update, refresh, request } = state;
   const modal = useRef<HTMLDialogElement>(null);
   const file = useRef<HTMLInputElement>(null);
-  const [draft, edit] = useState<{ text: string; revision: number }>();
+  const [draft, edit] = useState<{ text: string; revision: number; design?: Manifest }>();
+  const [opened, setOpened] = useState(false);
   const [busy, wait] = useState(false);
   const [message, report] = useState('');
   const open = useCallback(() => {
     refresh();
     modal.current?.showModal();
+    setOpened(true);
   }, [refresh]);
   useImperativeHandle(opener, () => open, [open]);
-  const manifest = draft && parseManifest(draft.text);
+  const manifest = draft?.design ?? (draft && parseManifest(draft.text));
+  const design = (value: Manifest) => {
+    if (draft) edit({ ...draft, design: value, text: JSON.stringify(value, null, 2) });
+  };
   const current = snapshot?.items.find(p => p.manifest.id === manifest?.id);
   const stale = draft && draft.revision !== snapshot?.revision;
-  const issue = !manifest ? t('invalid') : current?.rollout ? t('rolling')
+  const size = manifest ? new TextEncoder().encode(JSON.stringify(manifest)).length : 0;
+  const issue = size > manifestLimit ? t('size') : !manifest || !validManifest(manifest) ? t('invalid') : current?.rollout ? t('rolling')
     : current ? !newer(manifest.version, current.latestVersion ?? current.manifest.version) && t('higher')
     : snapshot && snapshot.items.length >= pluginLimit && t('limit');
   function start(text: string) {
@@ -141,6 +153,7 @@ export function PluginManager({ state, managed, standalone, opener }: {
     const versioned = action === Action.restore || action === Action.promote || action === Action.withdraw
       || action === Action.audience || action === Action.stage;
     const scope = audience ? t('restricted') + ' ' + audience.percent + '% · ' + t('pins') + ' ' + audience.accounts.length
+        + (audience.policy?.autoRollback ? '\n' + t('auto') + ' · ≥ ' + audience.policy.minimum + ' · ≥ ' + audience.policy.failurePercent + '%' : '')
       : action === Action.withdraw ? t('withdraw') : t(managed ? 'global' : 'personal');
     const title = (action === Action.publish && current ? t('upgrade') : t(action)) + ' · ' + item.id + ' ' + item.version;
     if (!confirm(title + '\n' + scope + '\n' + (action === Action.remove ? t('clear') + '\n' : '') + t('confirm'))) return;
@@ -161,7 +174,7 @@ export function PluginManager({ state, managed, standalone, opener }: {
     {t(current ? 'upgrade' : 'publish')}</button>;
   return <>
     <button type="button" title={t('plugins')} aria-label={t('plugins')} onClick={open}><Puzzle />{standalone && t('plugins')}</button>
-    {createPortal(<dialog className="plugin-manager" ref={modal} aria-label={t('plugins')} onClickCapture={() => report('')}>
+    {createPortal(<dialog className="plugin-manager" data-editing={!!draft} ref={modal} onClose={() => setOpened(false)} aria-label={t('plugins')} onClickCapture={() => report('')}>
       <div className="tools"><b>{t('plugins')}</b>
         <small>{snapshot ? t('revision') + ' ' + snapshot.revision : !offline && t('loading')}</small>
         <button onClick={refresh}>{t('refresh')}</button>
@@ -170,11 +183,14 @@ export function PluginManager({ state, managed, standalone, opener }: {
       {offline && <em role="alert">{t('offline')}</em>}
       {snapshot && <fieldset disabled={busy}>
         <p>{t(!snapshot.canManage ? 'read' : managed ? 'managed' : 'personal')}</p>
+        {managed && opened && snapshot.canManage && <HealthPanel request={request} revision={snapshot.revision} />}
         {!snapshot.items.length && <p>{t('empty')}</p>}
         {snapshot.items.map(plugin => {
           const { manifest: m, enabled, previous, rollout, unpublished, latestVersion } = plugin;
+          const trial = snapshot.checks?.find(c => c.id === m.id);
           return <div className="plugin-entry" key={m.id}>
           <div><b>{label(m.name)}</b> · {t(enabled ? 'enabled' : 'disabled')}<br/><small>{m.id} · {unpublished ? t('pending') : (snapshot.canManage ? t('stable') + ' ' : '') + m.version}</small></div>
+          {trial && !standalone && <Feedback key={trial.batch} trial={trial} report={state.report} />}
           {snapshot.canManage && <div>
             <button disabled={!!rollout} onClick={() => start(JSON.stringify(nextVersion({ ...m, version: latestVersion ?? m.version }), null, 2))}>{t('edit')}</button>
             <button onClick={() => download(m.id + '.json', new Blob([JSON.stringify(m)], { type: 'application/json' }))}>{t('export')}</button>
@@ -202,23 +218,16 @@ export function PluginManager({ state, managed, standalone, opener }: {
             try { start(await selected.text()); } catch { report(t('error')); }
           }} />
           {draft && <div>
-            {manifest && <AppearanceEditor manifest={manifest} change={value => edit({ ...draft, text: JSON.stringify(value, null, 2) })} />}
-            <small>{t('details')}</small>
-            <textarea aria-label={t('manifest')} spellCheck={false} maxLength={manifestLimit * 2}
-              value={draft.text} onChange={e => edit({ ...draft, text: e.target.value })} />
-            {manifest && <div className="plugin-summary" data-palette={manifest.appearance?.palette}>
-              <small>{t('preview')}</small> · <b>{label(manifest.name)}</b> · {manifest.id} · {t('version')} {current && current.manifest.version + ' → '}{manifest.version}
-              {manifest.appearance && <div>{t('appearance')} · {[
-                manifest.appearance.palette && t(manifest.appearance.palette),
-                manifest.appearance.width && t(manifest.appearance.width),
-                manifest.appearance.density && t(manifest.appearance.density),
-                manifest.appearance.welcome && label(manifest.appearance.welcome),
-              ].filter(Boolean).join(' · ')}</div>}
-              {manifest.widgets?.map((item, i) => <div key={i}>{t(item.slot)} · {label(item.label)}
-                {item.type === Widget.open && ' → ' + item.target}
-                {item.type === Widget.prompt && <details><summary>{t('insert')}</summary>{label(item.text)}</details>}
-              </div>)}
-            </div>}
+            {manifest && <>
+              <AppearanceEditor manifest={manifest} change={design} />
+              <PluginDesigner manifest={manifest} change={design} />
+            </>}
+            <details className="plugin-json" open={!manifest || undefined}>
+              <summary>{t('details')}{manifest && <small> · {size} / {manifestLimit} {t('bytes')}
+                {current && ' · ' + current.manifest.version + ' → ' + manifest.version}</small>}</summary>
+              <textarea aria-label={t('manifest')} spellCheck={false} maxLength={manifestLimit * 2}
+                value={draft.text} onChange={e => edit({ ...draft, design: undefined, text: e.target.value })} />
+            </details>
             {issue && draft.text && <em>{issue}</em>}
             {stale && <div><em>{t('stale')}</em><button onClick={() => edit({ ...draft, revision: snapshot.revision })}>{t('review')}</button></div>}
             <div>{managed && manifest ? <StageButton key={snapshot.revision} request={request} manifest={manifest}
@@ -232,20 +241,49 @@ export function PluginManager({ state, managed, standalone, opener }: {
   </>;
 }
 
-export function PluginSlot({ slot, layout, open, insert, available }: {
-  slot: Slot; layout: PluginState['layout']; open?: (tab: Tab) => void; insert?: (text: string) => void; available: number;
+class WidgetBoundary extends Component<{ children: ReactNode; fail: () => void }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.fail(); }
+  render() { return this.state.failed ? <span>{t('broken')}</span> : this.props.children; }
+}
+
+type SlotProps = {
+  slot: Slot; state: PluginState; open?: (tab: Tab) => void; insert?: (text: string) => void; available: number;
+};
+function PluginWidget({ widget, context }: {
+  widget: PluginState['layout']['widgets'][number]; context: SlotProps;
 }) {
-  const widgets = layout.widgets.filter(({ item }) => slot === item.slot && (item.type !== Widget.open || open));
+  const { item, name, id } = widget;
+  const { state, open, insert, available } = context;
+  const source = label(name);
+  const [broken, fail] = useState(false);
+  function invoke(action: () => void) {
+    try {
+      action();
+      void state.report(id, Signal.used);
+    } catch {
+      fail(true);
+      void state.report(id, Signal.failed);
+    }
+  }
+  if (broken) return <span>{t('broken')}</span>;
+  if (item.type === Widget.note) return <span title={source}>{label(item.label)}</span>;
+  if (item.type === Widget.open) return <button type="button" title={source + ' · ' + t('open')}
+    onClick={() => invoke(() => open?.(item.target))}><ArrowUpRight />{label(item.label)}</button>;
+  const text = label(item.text);
+  return <button type="button" title={source + ' · ' + t('insert') + '\n' + text}
+    disabled={!insert || text.length > available} onClick={() => invoke(() => insert?.(text))}><Plus />{label(item.label)}</button>;
+}
+
+export function PluginSlot(props: SlotProps) {
+  const { slot, state, open } = props;
+  const widgets = state.layout.widgets.filter(({ item }) => slot === item.slot && (item.type !== Widget.open || open));
   if (!widgets.length) return null;
-  return <div className="plugin-slot" data-slot={slot}>{widgets.map(({ key, name, item }) => {
-    const source = label(name);
-    if (item.type === Widget.note) return <span key={key} title={source}>{label(item.label)}</span>;
-    if (item.type === Widget.open) return <button type="button" key={key} title={source + ' · ' + t('open')}
-      onClick={() => open?.(item.target)}><ArrowUpRight />{label(item.label)}</button>;
-    const text = label(item.text);
-    return <button type="button" key={key} title={source + ' · ' + t('insert') + '\n' + text}
-      disabled={!insert || text.length > available} onClick={() => insert?.(text)}><Plus />{label(item.label)}</button>;
-  })}</div>;
+  return <div className="plugin-slot" data-slot={slot}>{widgets.map(widget =>
+    <WidgetBoundary key={widget.key + ':' + state.snapshot?.revision} fail={() => void state.report(widget.id, Signal.failed)}>
+      <PluginWidget widget={widget} context={props} />
+    </WidgetBoundary>)}</div>;
 }
 
 export function WelcomeTitle({ text, fallback }: { text?: Label; fallback: string }) {

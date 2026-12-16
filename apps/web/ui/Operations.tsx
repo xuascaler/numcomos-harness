@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
 
 import { ChangeState, type Fleet, Ops, Route } from '../contract';
+import { PluginEvent } from '../uiPlugins';
 import { DeliveryStatus } from './DeliveryStatus';
 import { operationId } from './operationId';
 import { Providers } from './Providers';
 import { useVisibleRevision } from './visibility';
 
 const en = {
+  services: 'Platform services', controls: 'Control replicas', schedulers: 'Scheduler replicas', requests: 'Active requests',
+  changes: 'Pending changes', pendingAlerts: 'Queued UI alerts', heartbeat: 'Last scheduler heartbeat',
+  noScheduler: 'No scheduler heartbeat in 35 seconds. Check scheduler pods and database connectivity.',
+  [PluginEvent.alert]: 'UI rollout alert', [PluginEvent.autoRollback]: 'Automatic UI rollback',
   'ui-plugin.stage': 'Start UI rollout', 'ui-plugin.audience': 'Adjust UI audience', 'ui-plugin.promote': 'Promote UI release',
   'ui-plugin.withdraw': 'Withdraw UI rollout', 'ui-plugin.restore': 'Restore UI release',
   'ui-plugin.publish': 'Publish UI plugin', 'ui-plugin.enable': 'Enable UI plugin', 'ui-plugin.disable': 'Disable UI plugin',
@@ -41,6 +46,10 @@ const en = {
   revoke: 'Revoke credentials', install: 'Install', remove: 'Uninstall', publish: 'Publish', retire: 'Withdraw',
 };
 const zh: typeof en = {
+  services: '平台服务', controls: '控制服务副本', schedulers: '调度服务副本', requests: '活跃请求',
+  changes: '待处理配置', pendingAlerts: '待投递插件告警', heartbeat: '调度器最近心跳',
+  noScheduler: '近 35 秒没有收到调度器心跳，请检查调度器 Pod 和数据库连接。',
+  [PluginEvent.alert]: '灰度异常告警', [PluginEvent.autoRollback]: '灰度自动回滚',
   'ui-plugin.stage': '灰度发布界面插件', 'ui-plugin.audience': '调整灰度范围', 'ui-plugin.promote': '全量发布界面插件',
   'ui-plugin.withdraw': '撤回灰度版', 'ui-plugin.restore': '恢复界面插件历史版本',
   'ui-plugin.publish': '发布界面插件', 'ui-plugin.enable': '启用界面插件', 'ui-plugin.disable': '停用界面插件',
@@ -143,6 +152,13 @@ export function Operations({ request }: Props) {
     <output>{message}</output>
     {data && tab === Tab.providers && <Providers data={data} request={request} refresh={() => refresh(n => n + 1)} />}
     {data && tab === Tab.overview && <>
+      {data.services && <section>
+        <b>{t('services')}</b>
+        <div className="cards">{(['controls', 'schedulers', 'requests', 'changes', 'pending'] as const).map(key =>
+          <div key={key}><small>{t(key === 'pending' ? 'pendingAlerts' : key)}</small><div>{data.services![key]}</div></div>)}</div>
+        <small>{t('heartbeat')} · {data.services.schedulerSeen ? new Date(data.services.schedulerSeen).toLocaleString() : '—'}</small>
+        {!data.services.schedulers && <em role="alert">{t('noScheduler')}</em>}
+      </section>}
       <div className="cards">{Object.entries(cards).map(([key, value]) =>
         <div key={key}><small>{t(key as keyof typeof cards)}</small><div>{value}</div></div>)}</div>
       <small>{t('hint')} {data.webhook && t('webhook')}</small>

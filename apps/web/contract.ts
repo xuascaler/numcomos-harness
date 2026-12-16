@@ -32,7 +32,14 @@ export type ConfigIntent = {
   state: ChangeState; endpoint: string | null; provider: string | null; revision: number | null;
   cpu: number | null; memory: number | null;
 };
+export const ServiceRole = { control: 'control', scheduler: 'scheduler' } as const;
+export type ServiceRole = typeof ServiceRole[keyof typeof ServiceRole];
+export type ServiceHealth = {
+  controls: number; schedulers: number; schedulerSeen: string | null;
+  requests: number; changes: number; pending: number;
+};
 export type Fleet = {
+  services?: ServiceHealth;
   providers: ModelProvider[]; vault: boolean;
   scalable: boolean; configurable: boolean; endpoints: string[]; webhook: boolean;
   runtimes: { polls?: string; sleeping_polls?: string; change?: ConfigIntent | null; waking?: boolean; provider_id: string | null; provider_revision: number | null; owner: string; enabled: boolean; label: string | null; online: boolean; sleeping: boolean;
@@ -77,7 +84,7 @@ export type Approval = { id: string; runId: string; session: string; scheduled: 
 export const Observe = { request: 'x-lobster-observe', enabled: '1', sample: 'x-lobster-sampled-at' } as const;
 export const Route = {
   submissions: '/api/submissions', approvals: '/api/approvals', fork: '/api/sessions/fork',
-  uiPlugins: '/api/ui-plugins',
+  uiPlugins: '/api/ui-plugins', pluginHealth: '/api/ui-plugins/health',
   extensions: '/api/extensions', skillPreview: '/api/extensions/preview',
   office: '/api/office', officePreview: '/api/office/preview', officeApply: '/api/office/apply',
   folder: '/api/folder', transfer: '/api/transfer',

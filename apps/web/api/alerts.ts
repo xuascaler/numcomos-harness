@@ -1,6 +1,7 @@
 import type postgres from 'postgres';
 
 import type { Metrics } from '../contract';
+import { deliverPluginAlerts } from './pluginHealth';
 
 export const Alert = { missing: 'deliveryMissing', denied: 'approvalDenied', timeouts: 'approvalTimeout', heartbeat: 'heartbeat', review: 'review', failed: 'failed', cpu: 'cpu', memory: 'memory',
   storage: 'storage', firing: 'firing', resolved: 'resolved' } as const;
@@ -31,6 +32,7 @@ export function notifier(sql: postgres.Sql, url?: string) {
   const start = Date.now();
   return async (owners: string[], now = Date.now()) => {
     if (!url) return;
+    await deliverPluginAlerts(sql, url, now);
     const samples = await sql<Sample[]>`SELECT owner,enabled,sleeping,checked,metrics FROM lobster_runtimes
       JOIN lobster_accounts USING(owner) WHERE owner IN ${sql(owners)}`;
     for (const row of samples) {

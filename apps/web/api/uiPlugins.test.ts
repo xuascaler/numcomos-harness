@@ -5,8 +5,9 @@ import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 
 import { Route } from '../contract';
-import { compose, Density, type Manifest, newer, Palette, PluginAction as Action, PluginQuery, revisionKey, Slot, type Snapshot, Tab, validManifest, Widget } from '../uiPlugins';
+import { compose, Density, type Manifest, newer, Palette, PluginAction as Action, PluginEvent, PluginQuery, revisionKey, Signal, Slot, type Snapshot, Tab, validManifest, Widget } from '../uiPlugins';
 import { platform } from './platform';
+import { deliverPluginAlerts, prunePluginAlerts } from './pluginHealth';
 import { hash } from './tenants';
 
 const prompt = { type: Widget.prompt, slot: Slot.composer, label: 'Summarize', text: { zh: '总结', en: 'Summarize' } };
@@ -128,6 +129,100 @@ test.skipIf(!database)('two controllers serialize UI publications, filter previo
     expect((await preview(admin, PluginQuery.history)).status).toBe(404);
     expect(address).not.toHaveBeenCalled();
   } finally {
+    for (const manager of managers) {
+      manager.server.close();
+      await manager.close();
+    }
+    await sql.end();
+  }
+});
+
+test.skipIf(!database)('only enrolled accounts contribute once, with atomic withdrawal and leased alert retries', async () => {
+  const stamp = Date.now();
+  const admin = 'healthadmin' + stamp, user = 'tester' + stamp, outside = 'outside' + stamp;
+  const secret = 'test-'.repeat(9) + stamp;
+  const users = [admin, user, outside].map(id => ({ id, loginHash: hash(secret + id), workerToken: secret + id + 'w' }));
+  const address = vi.fn(() => 'http://127.0.0.1:1');
+  const options = { database: database!, users, admins: [admin], idleMs: 60000, address };
+  const sql = postgres(database!);
+  const managers = [await platform(options), await platform(options)];
+  const id = 'health-' + stamp;
+  try {
+    const [first, second] = await Promise.all(managers.map(async ({ server }) => {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+      return (account: string, body?: object, route: string = Route.pluginHealth) => fetch(base + route, {
+        headers: { authorization: 'Bearer ' + secret + account }, method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      });
+    }));
+    const publish = (body?: object) => first(admin, body, Route.uiPlugins);
+    const { revision } = await (await publish()).json();
+    const stable = { ...manifest, id };
+    const version = '2.0.0';
+    expect((await publish({ revision, action: Action.publish, manifest: stable })).status).toBe(200);
+    const policy = { minimum: 2, failurePercent: 50, autoRollback: false };
+    const audience = { accounts: [admin, user], percent: 0, policy };
+    const stage = { action: Action.stage, manifest: { ...stable, version }, audience, revision: revision + 1 };
+    for (const invalid of [{ minimum: 1 }, { failurePercent: 101 }, { autoRollback: 'true' }, { code: 1 }]) {
+      expect((await publish({ ...stage, audience: { ...audience, policy: { ...policy, ...invalid } } })).status).toBe(400);
+    }
+    const trial = await (await publish(stage)).json();
+    const signal = { ...trial.checks[0], event: Signal.issue };
+    expect((await first(user)).status).toBe(403);
+    expect((await first(outside, signal)).status).toBe(409);
+    expect((await first(user, { ...signal, version: '0.0.1' })).status).toBe(409);
+    expect((await first(user, { ...signal, text: 'do not store' })).status).toBe(400);
+    await Promise.all([first(user, signal), second(user, signal), second(user, { ...signal, event: Signal.failed })]);
+    const stats = async () => (await first(admin)).json();
+    expect((await stats()).current).toContainEqual(expect.objectContaining({ id, reported: 1, failed: 1, issues: 1 }));
+    await first(admin, { ...signal, event: Signal.used });
+    const before = await stats();
+    expect(before.current).toContainEqual(expect.objectContaining({ id, reported: 2, failed: 1, used: 1, applied: 1 }));
+    expect(before.alerts[0]).toMatchObject({ id, rolledBack: false, queued: false });
+    expect(JSON.stringify(before)).not.toContain(user);
+    await sql`UPDATE lobster_plugin_alerts SET at=0 WHERE plugin=${id}`;
+    await prunePluginAlerts(sql);
+    await second(admin, signal);
+    expect((await stats()).alerts.some((a: { id: string }) => a.id === id)).toBe(false);
+    expect(await sql`SELECT 1 FROM lobster_plugin_alerts WHERE plugin=${id} AND at=0`).toHaveLength(1);
+    const reset = await (await publish({ action: Action.audience, id, version, revision: trial.revision,
+      audience: { ...audience, policy: { ...policy, autoRollback: true } } })).json();
+    expect((await first(user, signal)).status).toBe(409);
+    expect((await stats()).current[0].reported).toBe(0);
+    await prunePluginAlerts(sql);
+    expect(await sql`SELECT 1 FROM lobster_plugin_alerts WHERE plugin=${id}`).toHaveLength(0);
+    const next = { ...reset.checks[0], event: Signal.applied };
+    await first(admin, next);
+    const race = await Promise.all([first(user, { ...next, event: Signal.failed }), second(user, { ...next, event: Signal.issue })]);
+    expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+    const after = await stats();
+    expect(after.current).toEqual([]);
+    expect(after.alerts[0]).toMatchObject({ id, reported: 2, failed: 1, rolledBack: true });
+    const restored = await (await publish()).json();
+    expect(restored.items.at(-1).manifest).toEqual(stable);
+    expect(restored.revision).toBe(reset.revision + 1);
+    expect(await sql`SELECT 1 FROM lobster_plugin_reports WHERE plugin=${id}`).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM lobster_audit WHERE action=${PluginEvent.autoRollback} AND target LIKE ${id + '@%'}`).toHaveLength(1);
+    expect((await publish({ action: Action.remove, id, revision: restored.revision })).status).toBe(200);
+    expect(address).not.toHaveBeenCalled();
+
+    const now = Date.now() + 86400000;
+    await sql`UPDATE lobster_plugin_alerts SET retry=${now} WHERE plugin=${id} AND batch=${next.batch}`;
+    const send = vi.fn().mockResolvedValueOnce(new Response(null, { status: 502 })).mockResolvedValue(new Response());
+    vi.stubGlobal('fetch', send);
+    const deliver = (at: number) => deliverPluginAlerts(sql, 'https://webhook.invalid', at);
+    await Promise.all([deliver(now), deliver(now)]);
+    await deliver(now + 59000);
+    expect(send).toHaveBeenCalledTimes(1);
+    await deliver(now + 60000);
+    await deliver(now + 120000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][1].body)).toMatchObject({ id, rolledBack: true });
+    expect(send.mock.calls[1][1].body).not.toContain(user);
+  } finally {
+    vi.unstubAllGlobals();
+    await sql`DELETE FROM lobster_plugin_alerts WHERE plugin=${id}`;
     for (const manager of managers) {
       manager.server.close();
       await manager.close();

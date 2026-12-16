@@ -10,7 +10,9 @@ import { audit, center, type Directory, installed, migrate } from './center';
 import type { Scale } from './kubernetes';
 import { observation, observe } from './observations';
 import { operations, provision } from './operations';
+import { pluginHealth, provisionPluginHealth } from './pluginHealth';
 import { type Authorize, coordinator, hasRequests, type Lease, Purpose } from './runtimeLease';
+import { instanceHealth, provisionHealth } from './serviceHealth';
 import { singleSignOn } from './sso';
 import { hash, service, type Tenant } from './tenants';
 import { provisionPlugins, sharedPlugins } from './uiPlugins';
@@ -47,6 +49,8 @@ export async function platform(options: Options) {
     await migrate(tx, options);
     await provision(tx);
     await provisionPlugins(tx);
+    await provisionPluginHealth(tx);
+    await provisionHealth(tx);
   }).catch(async error => {
     await sql.end({ timeout: 1 });
     throw error;
@@ -226,6 +230,10 @@ export async function platform(options: Options) {
         await audit(sql, account.owner, Ops.login, account.owner);
         return reply(200);
       }
+      if (route === Route.pluginHealth) {
+        return await pluginHealth(sql, req, account.owner, account.admin, !!options.webhook,
+          tx => directory.verifyMember(tx, req, sso.session(req), account.owner), reply);
+      }
       if (route === Route.uiPlugins) {
         return await sharedPlugins(sql, req, account.owner, account.admin, owners,
           tx => directory.verifyAdmin(tx, req, sso.session(req), account.owner), reply);
@@ -292,5 +300,9 @@ export async function platform(options: Options) {
     }
   });
 
-  return { server, tick, notify, close: () => sql.end({ timeout: 10 }) };
+  const health = instanceHealth(sql);
+  return { server, tick, notify, pulse: health.pulse, close: async () => {
+    await health.leave().catch(() => {});
+    await sql.end({ timeout: 10 });
+  } };
 }

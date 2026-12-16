@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Route } from '../contract';
-import { compose, pluginLimit, revisionKey, type Snapshot, validManifest } from '../uiPlugins';
+import { activeManifest, compose, pluginLimit, revisionKey, type Snapshot, validManifest, validPolicy } from '../uiPlugins';
+import { usePluginSignals } from './usePluginSignals';
 
 type Request = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -14,11 +15,15 @@ async function read(response: Response) {
       && (item.unpublished === undefined || typeof item.unpublished === 'boolean')
       && (item.rollout === undefined || (validManifest(item.rollout?.manifest)
         && item.rollout.manifest.id === item.manifest.id && typeof item.rollout.included === 'boolean'
+        && (item.rollout.policy === undefined || validPolicy(item.rollout.policy))
         && Array.isArray(item.rollout.accounts) && Number.isInteger(item.rollout.percent))))) throw new Error();
+  if (data.checks !== undefined && (!Array.isArray(data.checks) || data.checks.length > pluginLimit
+    || !data.checks.every(c => Number.isSafeInteger(c?.batch) && data.items.some(p =>
+      p.manifest.id === c.id && activeManifest(p)?.version === c.version)))) throw new Error();
   return data;
 }
 
-export function useUiPlugins(request: Request, connected: boolean, visible: number) {
+export function useUiPlugins(request: Request, connected: boolean, visible: number, workspace: boolean) {
   const [snapshot, show] = useState<Snapshot>();
   const [offline, warn] = useState(false);
   const latest = useRef<Snapshot>(undefined);
@@ -87,6 +92,7 @@ export function useUiPlugins(request: Request, connected: boolean, visible: numb
     channel.current?.postMessage(null);
   }
   const layout = useMemo(() => compose(snapshot?.items ?? []), [snapshot]);
-  return { snapshot, offline, refresh, update, layout, request };
+  const report = usePluginSignals(request, snapshot, workspace && !!visible, refresh);
+  return { snapshot, report, offline, refresh, update, layout, request };
 }
 export type PluginState = ReturnType<typeof useUiPlugins>;
