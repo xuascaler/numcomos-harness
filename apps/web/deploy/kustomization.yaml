@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [k8s.yaml]
+images:
+  - name: lobster-api
+    newName: registry.example.com/team/lobster-api
+    newTag: "1.0.0"
+  - name: lobster-web
+    newName: registry.example.com/team/lobster-web
+    newTag: "1.0.0"
