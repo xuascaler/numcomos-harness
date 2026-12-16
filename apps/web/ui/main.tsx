@@ -378,7 +378,7 @@ function App() {
   }, []);
 
   const visible = useVisibleRevision();
-  const plugins = useUiPlugins(request, connected || dashboard, visible);
+  const plugins = useUiPlugins(request, connected || dashboard, visible, connected);
   const openTab = useRef<(tab: Tab) => void>(null);
   const openPlugins = useRef<() => void>(null);
   useEffect(() => {
@@ -445,7 +445,7 @@ function App() {
     stream.abort();
   }}><Square />{t('stop')}</button>;
   const { appearance } = plugins.layout;
-  const slot = (position: Slot) => <PluginSlot slot={position} layout={plugins.layout}
+  const slot = (position: Slot) => <PluginSlot slot={position} state={plugins}
     open={agent ? tab => { dock(true); openTab.current?.(tab); } : undefined}
     available={16000 - draft.length - (draft ? 1 : 0)}
     insert={busy ? undefined : text => {

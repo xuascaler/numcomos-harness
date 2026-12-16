@@ -67,6 +67,22 @@ OIDC_CLIENT_SECRET=replace-with-client-secret
 
 可参考[手机端灰度范围设置](../../specs/features/web-runtime/assets/rollout-mobile.png)和[桌面端版本对比](../../specs/features/web-runtime/assets/rollout-history.png)。示例使用三个测试账号。
 
+#### 灰度效果与自动回滚
+
+打开「界面插件」查看[当前灰度批次](../../specs/features/web-runtime/assets/rollout-health.png)和近 30 天内最新 10 条告警。面板可见时每 5 秒刷新。下列统计均按账号去重，刷新、重复点击和多标签页不会放大样本。
+
+| 指标 | 口径 |
+| --- | --- |
+| 已上报 | 控制面收到至少一个有效事件的入选账号。预计覆盖人数包括尚未打开工作台的账号 |
+| 已应用 | 浏览器在前台应用了该批次的工作台配置，或已使用该版本的组件。管理后台预览不计入 |
+| 已交互 | 触发过插入草稿或打开工作台操作。纯外观插件可以为零 |
+| 异常账号 | 组件渲染、点击处理报错或成员确认「反馈异常」的账号并集。异常率为异常账号数除以已上报账号数 |
+| 用户反馈 | 成员在聊天页的「界面插件」内主动反馈过异常的账号，已计入异常账号 |
+
+默认累计至少 5 个账号、异常率达到 20% 时告警，每批仅一次。最少上报账号数可设为 2 至 10000，阈值为 1% 至 100% 的整数。样本少于最小值时只统计。勾选「达到阈值时自动撤回灰度版」后，在同一事务内撤回该批次并写入审计记录。可查看[自动回滚示例](../../specs/features/web-runtime/assets/rollout-auto-rollback.png)。已发布过的插件恢复稳定版，首次试发的插件隐藏，版本历史保留。全量发布后不再自动撤回。调整范围、策略或重新启用插件会开启新批次，旧事件失效。
+
+这些指标源自已认证客户端，可以反映使用和反馈，无法检测浏览器整体崩溃、离线或旧客户端未上报等情况。小团队启用自动回滚前请评估单个账号反馈的影响。控制面只保存批次内的账号摘要和事件标志，批次结束后清理明细。告警不含账号、文案、提示词或堆栈。未配置 `ALERT_WEBHOOK_URL` 时仅站内告警，配置后调度器向同一个 HTTPS 地址发送 `type=ui-plugin.alert` 的聚合快照。发送失败后至少等待 60 秒重试，最多重试 30 天。接收方可按插件 ID 和批次号去重。
+
 #### 自动化接口
 
 管理员使用 `GET /api/ui-plugins?audience=team-desk` 查询启用账号及分组值，使用 `GET /api/ui-plugins?history=team-desk` 查看指定插件的版本清单。向 `/api/ui-plugins` 发送 POST 时必须附带最新的 `revision`。每次成功操作返回更新后的快照。并发写入只有一个能成功，收到 409 时先重新读取。下表示例假设插件 ID 为 `team-desk`，目标版本为 `1.2.0`。
@@ -77,6 +93,8 @@ OIDC_CLIENT_SECRET=replace-with-client-secret
 | 历史版本灰度 | `{"action":"stage","id":"team-desk","version":"1.2.0","revision":3,"audience":{"percent":0,"accounts":["alice"]}}` |
 | 调整范围 | `{"action":"audience","id":"team-desk","version":"1.2.0","revision":4,"audience":{"percent":25,"accounts":["alice"]}}` |
 | 转正或撤回 | `{"action":"promote","id":"team-desk","version":"1.2.0","revision":5}`，撤回时改用 `withdraw` |
+
+`audience` 支持可选的 `policy`，例如 `{"percent":10,"accounts":[],"policy":{"minimum":20,"failurePercent":10,"autoRollback":true}}`。未提供策略时使用默认值。管理员可用 `GET /api/ui-plugins/health` 查询当前聚合统计和告警。仅本账号入选的批次随插件快照的 `checks` 字段下发。上报时向该接口发送 POST，字段为 `id`、`version`、`batch` 和 `event`。事件支持 `applied`、`used`、`failed`、`issue`。控制面会重新核对身份、分组和批次。过期或未入选返回 409，不会唤醒用户运行时。
 
 控制面在同一事务中校验管理员权限、插件配置版本和灰度目标，保存配置并写入审计日志。审计目标包含插件 ID、版本及本次设置的比例和指定账号。首次启用灰度前请先升级所有控制面副本及浏览器前端，避免旧副本按旧格式写回。
 
@@ -132,6 +150,20 @@ kubectl -n "$NS" port-forward service/lobster-web 8080:80
 ```
 
 不要复用旧单用户命名空间中的 lobster-api。模型、令牌和 MCP 配置保存在 Secret，变更后对应 Deployment 需要滚动重启。对外提供服务时只暴露 lobster-web，通过 HTTPS Ingress 访问，关闭流式响应缓冲并设置至少 330 秒读取超时。集群内部使用 HTTP，应限制命名空间访问，按需使用服务网格加密。建议发布不可变镜像标签。
+
+### 多副本与滚动升级
+
+企业清单默认保留每个服务 1 个副本。需要多副本时，在生成清单前设置以下环境变量，均接受 1 至 16 的整数。请按节点资源和 PostgreSQL 连接预算选择数量，每个控制服务或调度器进程的连接池上限为 12。
+
+```sh
+export WEB_REPLICAS=2 CONTROL_REPLICAS=2 SCHEDULER_REPLICAS=2
+node deploy/platform.ts cluster > cluster.multi.yaml
+kubectl -n "$NS" diff -f cluster.multi.yaml
+```
+
+核对差异后按上面的步骤应用。三个服务均以 `maxUnavailable=0`、`maxSurge=1` 滚动更新，要求连续就绪 5 秒并尽量分散到不同主机，升级时须给新增 Pod 预留资源。多副本服务另生成 `PodDisruptionBudget`，每次最多允许 1 个副本自愿中断。缩回 1 个副本时需要核对并清理旧的预算对象。每个用户的 DSH 和 SQLite 继续独占 PVC，使用单副本 `Recreate`，休眠时允许缩至零。多副本不提供 PostgreSQL、节点或存储本身的高可用能力。
+
+管理后台的概览显示控制服务和调度器在线副本、活跃请求租约、待处理配置和待投递插件告警。管理进程每 10 秒向 PostgreSQL 写入心跳，近 35 秒内有心跳才计为在线。调度器的 `/livez` 检查轮询循环，`/readyz` 还要求近 30 秒成功写入心跳。若调度器在线数为零，先核对 Pod 日志、数据库连接和最新镜像，再检查各账号的最近采样。平台服务心跳不能替代单个运行时的健康检查。
 
 ## 4. 调度、休眠与恢复
 

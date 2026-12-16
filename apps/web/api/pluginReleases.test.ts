@@ -122,3 +122,18 @@ test('migration preserves legacy manifests, disabled state, history, and prevent
     reopened.get('', (_, snapshot) => expect((snapshot as Snapshot).items).toEqual([]));
   } finally { db.close(); }
 });
+
+test('existing trials support monitoring, with a fresh batch after pause and re-enable', () => {
+  const legacy = { revision: 8, payload: JSON.stringify([{ manifest: stable, enabled: true,
+    rollout: { ...audience, manifest: next } }]) };
+  const initial = { id, version: next.version, batch: 0 };
+  expect(view(legacy, false, 'pilot').checks).toEqual([initial]);
+  expect(view(legacy, false, 'other').checks).toBeUndefined();
+  const paused = update(legacy, { action: Action.disable, id });
+  expect(view(paused, false, 'pilot').checks).toBeUndefined();
+  const resumed = update(paused, { action: Action.enable, id });
+  expect(view(resumed, false, 'pilot').checks).toEqual([{ ...initial, batch: resumed.revision }]);
+  const another = update(resumed, { action: Action.publish, manifest: { ...stable, id: 'another' } });
+  expect(view(another, false, 'pilot').checks).toEqual(view(resumed, false, 'pilot').checks);
+  expect(view(update(another, command(Action.promote)), true, 'pilot').checks).toBeUndefined();
+});

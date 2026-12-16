@@ -7,6 +7,7 @@ import { audit, type Directory, input, Invalid } from './center';
 import { configure, isConfiguration, provisionChanges, visibleState } from './configChanges';
 import { manageProvider } from './providers';
 import { type Authorize, lockRuntime, provisionLeases, type Purpose } from './runtimeLease';
+import { serviceHealth } from './serviceHealth';
 import type { Tenant } from './tenants';
 
 export async function provision(tx: postgres.TransactionSql) {
@@ -45,7 +46,7 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
       WHERE r.owner IN ${sql(ids)} ORDER BY r.owner`;
     const events = await sql`SELECT actor,action,target,at FROM lobster_audit ORDER BY id DESC LIMIT 100`;
     const providers = await sql`SELECT id,name,endpoint,models,revision FROM lobster_providers ORDER BY name,id`;
-    return reply(200, { providers, vault: !!options.settings?.vault, runtimes, scalable, audit: events, configurable: !!options.settings,
+    return reply(200, { services: await serviceHealth(sql, ids), providers, vault: !!options.settings?.vault, runtimes, scalable, audit: events, configurable: !!options.settings,
       endpoints: options.settings?.endpoints ?? [], webhook: !!options.webhook });
   }
   if (req.method !== 'POST') return reply(405);

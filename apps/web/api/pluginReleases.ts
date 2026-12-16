@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { activeManifest, type Audience, audienceLimit, type AudienceMember, historyLimit, inAudience, type Manifest, newer, type Plugin, PluginAction as Action, pluginLimit, type Release, type Snapshot, validManifest, validPluginId } from '../uiPlugins';
+import { activeManifest, type Audience, audienceLimit, type AudienceMember, historyLimit, inAudience, type Manifest, newer, type Plugin, PluginAction as Action, pluginLimit, type Release, type Snapshot, type Trial, validManifest, validPluginId, validPolicy } from '../uiPlugins';
 
 export type Registry = { revision: number; payload: string };
 type Entry = {
@@ -8,7 +8,7 @@ type Entry = {
   // enabled stays false for readers which don't implement account targeting.
   manifest: Manifest; enabled: boolean; previous?: Manifest; pendingEnabled?: boolean;
   releases?: Release[];
-  rollout?: Audience & { manifest: Manifest };
+  rollout?: Audience & { manifest: Manifest; batch?: number };
 };
 type Result = { status: 400 | 403 | 409 } | {
   status: 200; row: Registry; action: string; target: string;
@@ -37,11 +37,15 @@ export function history(row: Registry, id: string) {
 
 export function view(row: Registry, canManage: boolean, actor = ''): Snapshot {
   const items: Plugin[] = [];
+  const checks: Trial[] = [];
   for (const entry of entries(row)) {
     const { manifest, enabled, previous, pendingEnabled, rollout } = entry;
     const plugin: Plugin = { manifest, enabled: pendingEnabled ?? enabled };
     if (pendingEnabled !== undefined) plugin.unpublished = true;
-    if (rollout) plugin.rollout = { ...rollout, included: inAudience(audienceMember(manifest.id, actor, null), rollout) };
+    if (rollout) plugin.rollout = { ...rollout, batch: rollout.batch ?? 0, included: inAudience(audienceMember(manifest.id, actor, null), rollout) };
+    if (plugin.enabled && plugin.rollout?.included && plugin.rollout.batch !== undefined) {
+      checks.push({ id: manifest.id, version: plugin.rollout.manifest.version, batch: plugin.rollout.batch });
+    }
     if (canManage) {
       if (previous) plugin.previous = previous;
       const latest = entry.releases?.[0]?.manifest.version;
@@ -52,17 +56,18 @@ export function view(row: Registry, canManage: boolean, actor = ''): Snapshot {
       if (selected) items.push({ enabled: true, manifest: selected });
     }
   }
-  return { revision: row.revision, canManage, items };
+  return { revision: row.revision, canManage, items, ...(checks.length ? { checks } : {}) };
 }
 
 function readAudience(input: unknown, allowed: Set<string>): Audience | undefined {
-  if (!input || typeof input !== 'object' || Object.keys(input).some(k => k !== 'percent' && k !== 'accounts')) return;
-  const { percent, accounts } = input as Audience;
+  if (!input || typeof input !== 'object' || Object.keys(input).some(k => k !== 'percent' && k !== 'accounts' && k !== 'policy')) return;
+  const { percent, accounts, policy } = input as Audience;
+  if (policy !== undefined && !validPolicy(policy)) return;
   if (!Number.isInteger(percent) || percent < 0 || percent >= 100 || !Array.isArray(accounts)
     || accounts.length > audienceLimit || (!percent && !accounts.length)
     || !accounts.every(owner => typeof owner === 'string' && allowed.has(owner))
     || new Set(accounts).size !== accounts.length) return;
-  return { percent, accounts: [...accounts].sort() };
+  return { percent, accounts: [...accounts].sort(), ...(policy && { policy }) };
 }
 
 function record(entry: Entry, manifest: Manifest, actor: string | null) {
@@ -135,15 +140,16 @@ export function change(row: Registry, data: Record<string, unknown>, actor: stri
     }
     if (audience) {
       if (entry.pendingEnabled !== undefined) entry.manifest = target;
-      entry.rollout = { manifest: target, ...audience };
+      entry.rollout = { manifest: target, batch: row.revision + 1, ...audience };
     } else if (!installing) activate(entry, target);
   } else if (action === Action.promote || action === Action.withdraw || action === Action.audience) {
     if (!trial || trial.manifest.version !== version) return conflict;
     target = trial.manifest;
     if (action === Action.promote) activate(entry, target);
     else if (action === Action.withdraw) delete entry.rollout;
-    else entry.rollout = { manifest: target, ...audience! };
+    else entry.rollout = { manifest: target, batch: row.revision + 1, ...audience! };
   } else if (action === Action.enable || action === Action.disable) {
+    if (trial && action === Action.enable && !(entry.pendingEnabled ?? entry.enabled)) trial.batch = row.revision + 1;
     if (entry.pendingEnabled !== undefined) entry.pendingEnabled = action === Action.enable;
     else entry.enabled = action === Action.enable;
   } else if (action === Action.rollback) {
@@ -154,7 +160,9 @@ export function change(row: Registry, data: Record<string, unknown>, actor: stri
     items.splice(items.indexOf(entry), 1);
   } else return bad;
 
-  const scope = audience ? ' · ' + audience.percent + '% + ' + audience.accounts.join(',') : '';
+  const policy = audience?.policy;
+  const scope = audience ? ' · ' + audience.percent + '% + ' + audience.accounts.join(',')
+    + (policy ? ` · n=${policy.minimum}, ${policy.failurePercent}%, auto=${policy.autoRollback}` : '') : '';
   return { status: 200, action: 'ui-plugin.' + action, target: id + '@' + target.version + scope,
     row: { revision: row.revision + 1, payload: JSON.stringify(items) } };
 }

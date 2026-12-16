@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 
-import { Route } from '../contract';
+import { Route, ServiceRole } from '../contract';
 import { modelEndpoints, patchSettings, scaleDeployment } from './kubernetes';
 import { platform } from './platform';
 import { vaultKey } from './providers';
@@ -34,6 +34,21 @@ async function connect() {
 }
 const control = await connect();
 const scheduler = process.argv.includes('--scheduler');
+const role = scheduler ? ServiceRole.scheduler : ServiceRole.control;
+let lastSuccess = 0;
+let writing = false;
+async function pulse() {
+  if (writing) return;
+  writing = true;
+  try {
+    await control.pulse(role);
+    lastSuccess = Date.now();
+  } catch {
+    console.error('[Platform] Service heartbeat failed');
+  } finally { writing = false; }
+}
+await pulse();
+const instances = setInterval(pulse, 10000);
 const running = new Set<string>();
 let heartbeat = Date.now();
 function poll() {
@@ -46,7 +61,9 @@ function poll() {
   }
 }
 const server = scheduler ? createServer((req, res) => {
-  res.writeHead(req.url === Route.live && Date.now() - heartbeat < 30000 ? 200 : 503);
+  const alive = Date.now() - heartbeat < 30000;
+  const ready = alive && Date.now() - lastSuccess < 30000;
+  res.writeHead((req.url === Route.live && alive) || (req.url === Route.ready && ready) ? 200 : 503);
   res.end();
 }) : control.server;
 let sending = false;
@@ -59,6 +76,7 @@ const alerts = scheduler && env.ALERT_WEBHOOK_URL ? setInterval(() => {
 const timer = scheduler ? setInterval(poll, 2000) : undefined;
 server.listen(8080, '0.0.0.0');
 process.once('SIGTERM', () => {
+  clearInterval(instances);
   clearInterval(alerts);
   clearInterval(timer);
   server.close(() => { void control.close(); });

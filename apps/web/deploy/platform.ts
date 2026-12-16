@@ -93,6 +93,34 @@ function cluster() {
     return doc;
   }
 
+  const replicas = (key: string) => {
+    const raw = process.env[key] ?? '1';
+    if (!/^(?:[1-9]|1[0-6])$/.test(raw)) throw new Error(key + ' must be an integer from 1 to 16');
+    return Number(raw);
+  };
+  // Only stateless deployments may overlap. Each tenant still owns a single RWO volume.
+  function replicated(name: string, key: string, source = 'lobster-api') {
+    const deployment = template('Deployment', name, source);
+    const { spec } = deployment;
+    spec.replicas = replicas(key);
+    spec.minReadySeconds = 5;
+    spec.strategy = { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } };
+    const pod = spec.template.spec;
+    const container = pod.containers[0];
+    container.startupProbe ??= { ...container.readinessProbe, periodSeconds: 5, failureThreshold: 24 };
+    container.livenessProbe ??= { ...container.readinessProbe };
+    pod.topologySpreadConstraints = [{
+      maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
+      labelSelector: spec.selector,
+    }];
+    docs.push(deployment);
+    if (spec.replicas > 1) {
+      docs.push({ apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: { name },
+        spec: { maxUnavailable: 1, selector: spec.selector } });
+    }
+    return pod;
+  }
+
   const configurable = config.K8S_ADMIN_SETTINGS === 'true';
   const providers = configurable && !!config.ADMIN_MODEL_ENDPOINTS?.trim();
   const account = 'lobster-manager';
@@ -103,9 +131,10 @@ function cluster() {
       resourceNames: names, verbs: ['patch'] }] },
     { ...rbac, kind: 'RoleBinding', subjects: [{ kind: 'ServiceAccount', name: account }],
       roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: account } },
-    template('Service', 'lobster-web', 'lobster-web'), template('Deployment', 'lobster-web', 'lobster-web'),
+    template('Service', 'lobster-web', 'lobster-web'),
     template('Service', 'lobster-api'),
   ];
+  replicated('lobster-web', 'WEB_REPLICAS', 'lobster-web');
   const operator = 'lobster-operator';
   if (configurable) {
     const metadata = { name: operator };
@@ -120,8 +149,7 @@ function cluster() {
         roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: operator } });
   }
   for (const name of ['lobster-api', 'lobster-scheduler']) {
-    const deployment = template('Deployment', name);
-    const pod = deployment.spec.template.spec;
+    const pod = replicated(name, name === 'lobster-api' ? 'CONTROL_REPLICAS' : 'SCHEDULER_REPLICAS');
     pod.automountServiceAccountToken = true;
     pod.serviceAccountName = configurable && name === 'lobster-api' ? operator : account;
     delete pod.volumes;
@@ -132,10 +160,8 @@ function cluster() {
     container.resources = { requests: { cpu: '50m', memory: '96Mi' }, limits: { cpu: '1', memory: '384Mi' } };
     if (name === 'lobster-scheduler') {
       container.args = ['--scheduler'];
-      container.readinessProbe = container.livenessProbe;
       container.startupProbe.httpGet.path = '/livez';
     }
-    docs.push(deployment);
   }
   for (const { id } of tenants) {
     const name = service(id);

@@ -151,9 +151,13 @@ export function center(sql: postgres.Sql, options: Directory) {
       throw error;
     }
   }
+  async function verifyMember(tx: postgres.TransactionSql, req: IncomingMessage, session: string, owner: string) {
+    return !!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${owner} AND enabled
+      AND ${credential(req.headers.authorization, session)} FOR SHARE`).length;
+  }
   async function verifyAdmin(tx: postgres.TransactionSql, req: IncomingMessage, session: string, owner: string) {
     return !!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${owner} AND enabled AND admin
       AND ${credential(req.headers.authorization, session)} FOR SHARE`).length;
   }
-  return { identify, handle, verifyAdmin };
+  return { identify, handle, verifyAdmin, verifyMember };
 }

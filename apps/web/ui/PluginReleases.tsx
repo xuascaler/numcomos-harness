@@ -1,11 +1,15 @@
 import { type ReactNode, useEffect, useState } from 'react';
 
 import { Route } from '../contract';
-import { activeManifest, type Audience, audienceLimit, type AudienceMember, historyLimit, inAudience, type Manifest, type Plugin, PluginAction as Action, PluginQuery, type Release, validManifest } from '../uiPlugins';
+import { activeManifest, type Audience, audienceLimit, type AudienceMember, defaultPolicy, historyLimit, inAudience, type Manifest, type Plugin, PluginAction as Action, PluginQuery, type Release, validManifest, validPolicy } from '../uiPlugins';
 import { download } from './download';
 import type { PluginState } from './useUiPlugins';
 
 const en = {
+  minimum: 'Minimum accounts', threshold: 'Failure rate (%)', auto: 'Automatically withdraw the trial',
+  rule: 'Each account counts once. An error or a user report counts as a failure. Saving starts a new sample.',
+  small: 'The current audience is smaller than the minimum. Alerts and automatic withdrawal cannot trigger yet.',
+  policyError: 'Enter 2–10,000 accounts and 1–100% in whole numbers.',
   stage: 'Start rollout', audience: 'Adjust audience', promote: 'Release to everyone', withdraw: 'Withdraw rollout',
   percent: 'Rollout percentage', pin: 'Always include these accounts', filter: 'Find account or name',
   union: 'Matching accounts plus the percentage group. A higher percentage keeps the same group and adds more accounts.',
@@ -22,6 +26,10 @@ const en = {
   remove: 'Remove account', noMatch: 'No accounts selected. The rollout will not reach anyone.',
 };
 const zh: typeof en = {
+  minimum: '最少上报账号数', threshold: '异常率阈值 (%)', auto: '达到阈值时自动撤回灰度版',
+  rule: '每个账号只计一次。组件报错和用户反馈均计入异常，保存后重新统计。',
+  small: '当前覆盖账号数少于最小样本数，暂时无法触发告警或回滚。',
+  policyError: '账号数须为 2 至 10000 的整数，异常率须为 1 至 100 的整数。',
   stage: '开始灰度', audience: '调整范围', promote: '全量发布', withdraw: '撤回灰度',
   percent: '灰度比例', pin: '额外指定账号', filter: '搜索账号或姓名',
   union: '指定账号和按比例选中的账号合并去重。提高比例会保留原有分组，再加入更多账号。',
@@ -66,13 +74,14 @@ function AudienceForm({ manifest, request, change, existing, historical, cancel 
   const { data, fallback } = useMetadata<AudienceMember[]>(request, Route.uiPlugins + '?' + PluginQuery.audience + '=' + manifest.id);
   const [percent, setPercent] = useState(existing?.percent ?? 0);
   const [accounts, setAccounts] = useState(existing?.accounts ?? []);
+  const [policy, configure] = useState(existing?.policy ?? defaultPolicy);
   const [query, search] = useState('');
   if (!data || !Array.isArray(data)) return fallback;
-  const audience = { percent, accounts };
+  const audience = { percent, accounts, policy };
   const members = data.filter(m => inAudience(m, audience));
   const filtered = data.filter(m => (m.owner + ' ' + (m.label ?? '')).toLowerCase().includes(query.toLowerCase().trim()));
   const invalid = accounts.filter(id => !data.some(m => m.owner === id));
-  const issue = invalid.length || (!accounts.length && !percent) ? t('invalid') : !members.length && t('noMatch');
+  const issue = !validPolicy(policy) ? t('policyError') : invalid.length || (!accounts.length && !percent) ? t('invalid') : !members.length && t('noMatch');
   const action = existing ? Action.audience : Action.stage;
   function toggle(owner: string) {
     setAccounts(before => before.includes(owner) ? before.filter(id => id !== owner) : [...before, owner]);
@@ -98,6 +107,16 @@ function AudienceForm({ manifest, request, change, existing, historical, cancel 
       </label>)}
     </div>
     {filtered.length > 50 && <small>{t('overflow')}</small>}
+    <div className="rollout-policy">
+      <label>{t('minimum')}<input type="number" min={2} max={10000} value={policy.minimum || ''}
+        onChange={e => configure({ ...policy, minimum: Number(e.target.value) })} /></label>
+      <label>{t('threshold')}<input type="number" min={1} max={100} value={policy.failurePercent || ''}
+        onChange={e => configure({ ...policy, failurePercent: Number(e.target.value) })} /></label>
+      <label><input type="checkbox" checked={policy.autoRollback}
+        onChange={e => configure({ ...policy, autoRollback: e.target.checked })} /> {t('auto')}</label>
+      <small>{t('rule')}</small>
+      {!issue && members.length < policy.minimum && <small>{t('small')}</small>}
+    </div>
     {issue && <em>{issue}</em>}
     <div><button className="publish" disabled={!!issue} onClick={() => change(action, manifest, { audience, historical })}>
       {t(action)}</button><button onClick={cancel}>{t('close')}</button></div>

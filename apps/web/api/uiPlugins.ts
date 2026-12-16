@@ -5,6 +5,7 @@ import type postgres from 'postgres';
 
 import { PluginAction, PluginQuery, revisionKey, validPluginId } from '../uiPlugins';
 import { audit, input, Invalid } from './center';
+import { clearEndedReports } from './pluginHealth';
 import { audienceMember, change, history, type Registry, view } from './pluginReleases';
 
 type Reply = (status: number, value?: object) => void;
@@ -86,6 +87,7 @@ export async function sharedPlugins(sql: postgres.Sql, req: IncomingMessage, act
       const next = change(row, data, actor, new Set<string>(accounts.map(a => a.owner)));
       if (next.status === 200) {
         await tx`UPDATE lobster_ui_plugins SET revision=${next.row.revision},payload=${next.row.payload} WHERE id=1`;
+        await clearEndedReports(tx, next.row);
         await audit(tx, actor, next.action, next.target);
       }
       return next;
