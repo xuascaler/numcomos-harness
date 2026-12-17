@@ -1243,7 +1243,7 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
 
     if (shouldRenderPlanModelLoginPrompt(availableModels.length, isLoggedIn)) {
-      if (window.electron?.artifact && 'webWorkspace' in window.electron.artifact) {
+      if (typeof window !== 'undefined' && window.electron?.artifact && 'webWorkspace' in window.electron.artifact) {
         const label = i18nService.t('webModel');
         return (
           <button
