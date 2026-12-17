@@ -18,6 +18,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useDispatch, useSelector } from 'react-redux';
 
+import { Slot } from '../../../../apps/web/uiPlugins';
 import { buildSessionTitleInput } from '../../../common/sessionTitle';
 import {
   AttachmentIntakeErrorCode,
@@ -148,6 +149,7 @@ import { getAgentDisplayName, usesManagedPresetAvatar } from '../../utils/agentD
 import { applyOptimisticGoalCommand } from '../../utils/goalCommand';
 import { getModelRefBillingSide, ModelBillingSide, toOpenClawModelRef } from '../../utils/openclawModelRef';
 import { getCompactFolderName } from '../../utils/path';
+import { EnterpriseSlot } from '../../web/EnterpriseSlot';
 import { AccountConnectionNotice } from '../AccountConnectionNotice';
 import { getModelConnectionState } from '../accountConnectionState';
 import AgentAvatarIcon from '../agent/AgentAvatarIcon';
@@ -1209,12 +1211,14 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
   useEffect(() => {
     const handleFocusInput = (event: Event) => {
-      const detail = (event as CustomEvent<{ clear?: boolean; resetCollaborationMode?: boolean; text?: string }>).detail;
+      const detail = (event as CustomEvent<{ clear?: boolean; resetCollaborationMode?: boolean; text?: string; append?: string }>).detail;
       const shouldClear = detail?.clear ?? true;
       if (detail?.resetCollaborationMode) {
         dispatch(setDraftCollaborationMode({ draftKey, mode: CoworkCollaborationMode.Default }));
       }
-      if (detail?.text !== undefined) {
+      if (detail?.append) {
+        setValue(previous => previous ? previous + '\n' + detail.append : detail.append!);
+      } else if (detail?.text !== undefined) {
         setValue(detail.text);
         dispatch(clearDraftAttachments(draftKey));
         dispatch(clearDraftSelectedTextSnippets(draftKey));
@@ -4072,6 +4076,7 @@ const CoworkPromptInput = React.forwardRef<CoworkPromptInputRef, CoworkPromptInp
 
   return (
     <div ref={promptRootRef} data-skin-prompt-input="true" data-model-access-anchor={narrow || undefined} className="relative">
+      <EnterpriseSlot name={Slot.composer} />
       <CoworkPageFileDropOverlay visible={isPageDraggingFiles} />
       {goalEditModalOpen && (
         <Modal

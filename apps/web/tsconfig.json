@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "paths": { "fflate": ["./node_modules/fflate"] },
+    "paths": { "fflate": ["./node_modules/fflate"], "fast-xml-parser": ["./node_modules/fast-xml-parser"] },
     "target": "ES2023", "module": "ESNext", "moduleResolution": "bundler",
     "jsx": "react-jsx", "strict": true, "skipLibCheck": true, "noEmit": true,
     "noUnusedLocals": true, "noUnusedParameters": true, "allowImportingTsExtensions": true

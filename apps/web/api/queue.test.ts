@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { expect, test, vi } from 'vitest';
 
-import { Decision, ModelRole, Specialist, State } from '../contract';
+import { Decision, Failure, ModelRole, Phase, Specialist, State } from '../contract';
 import type { Agent } from './agent';
 import { sampler } from './metrics';
 import { modelQueue } from './modelQueue';
@@ -145,4 +145,129 @@ test('eight three-specialist chats share one account budget and queued cancellat
       expect.objectContaining({ provider: 'provider', admitted: 28, cancelled: 3, input: 28, output: 56 }),
     ]);
   } finally { release(); await runs.drain(); db.close(); vi.unstubAllEnvs(); }
+});
+
+test('approval yields the only model permit, then waits for an independent read to release it', async () => {
+  vi.stubEnv('MODEL_CONCURRENCY','1');
+  vi.stubEnv('TASK_CONCURRENCY','2');
+  let done!: () => void;
+  const gate = { promise: new Promise<void>(resolve => { done = resolve; }), resolve: () => done() };
+  const events: string[] = [];
+  const { db, runs, tasks } = fixture(async function* (_, prompt, _signal, _key, dispatch, accepted,
+    _observe, _context, _model, _meter, authorize, readOnly) {
+    dispatch(); accepted();
+    if (readOnly) { events.push(prompt); await gate.promise; }
+    else if (await authorize!(Tool.write,{})) events.push(prompt);
+    yield 'ok';
+  });
+  try {
+    const write = tasks.add('writer','* * * * *','UTC');
+    db.exec('UPDATE tasks SET due=1');
+    const first = tasks.tick();
+    await vi.waitFor(() => expect(runs.approvals.list()).toHaveLength(1));
+    const read = tasks.add('reader','* * * * *','UTC',null,true);
+    db.prepare('UPDATE tasks SET due=2 WHERE id=?').run(read);
+    const second = tasks.tick();
+    await vi.waitFor(() => expect(events).toEqual(['reader']));
+    expect(runs.page(write, 100)[0].phase).toBe(Phase.approval);
+    const [approval] = runs.approvals.list();
+    runs.approvals.decide(approval.id,approval.runId,Decision.allow);
+    await vi.waitFor(() => expect(runs.quota.status().queued).toBe(1));
+    expect(events).toEqual(['reader']);
+    gate.resolve();
+    await Promise.all([first,second]);
+    expect(events).toEqual(['reader','writer']);
+    expect(runs.quota.status()).toEqual({ limit:1, active:0, queued:0 });
+  } finally { gate.resolve(); runs.approvals.cancel(); await runs.drain(); db.close(); vi.unstubAllEnvs(); }
+});
+
+test('task token limit stops further work and prioritizes urgent jobs without changing schedule identity', async () => {
+  const { db, runs, tasks } = fixture(async function* (_id,_prompt,_signal,_key,dispatch,accepted,
+    _observe,_context,_model,meter) {
+    dispatch(); accepted(); meter!(5,7); yield 'answer';
+  });
+  try {
+    expect(() => tasks.add('bad','* * * * *','UTC',null,false,{ seconds: 181 })).toThrow();
+    const normal = tasks.add('normal','* * * * *','UTC');
+    const urgent = tasks.add('urgent','* * * * *','UTC',null,false,{ priority: 2, tokens: 10 });
+    db.exec('UPDATE tasks SET due=1');
+    await tasks.tick();
+    expect(runs.page(urgent, 100)[0]).toMatchObject({ failure: Failure.budget, scheduledAt: 1 });
+    expect(runs.page(normal, 100)).toHaveLength(0);
+    expect(runs.quota.status().active).toBe(0);
+  } finally { await runs.drain(); db.close(); }
+});
+
+test('checkpoint recovery reuses the specialist output and keeps elapsed time, token and USD usage', async () => {
+  vi.stubEnv('RUN_MAX_TOKENS', '12');
+  vi.stubEnv('RUN_MAX_USD', '1');
+  vi.stubEnv('MODEL_PRICING', '{"model":{"input":1,"output":2}}');
+  const prompts: string[] = [];
+  const { db, runs } = fixture(async function* (_, prompt, _signal, _key, dispatch, accepted,
+    _observe, _context, _model, meter, _authorize, specialist) {
+    prompts.push((specialist ? 'specialist' : 'main') + prompt);
+    dispatch(); accepted(); meter!(1, 2); yield 'ok';
+  });
+  try {
+    const checkpoint = (tokens: number, usd: number, age = 0) => {
+      const run = runs.claim({ prompt: 'summarize', team: [Specialist.analyst] });
+      db.prepare('UPDATE task_runs SET checkpoint=?,meteredTokens=?,meteredUsd=?,started=? WHERE id=?')
+        .run('notes', tokens, usd, Date.now() - age, run.id);
+      return run.id;
+    };
+    const normal = checkpoint(7, 0.01);
+    const expired = checkpoint(1, 0.01, 181000);
+    const expensive = checkpoint(1, 2);
+    const overrun = checkpoint(11, 0.01);
+    runs.recover();
+    runs.resume();
+    await runs.drain();
+    expect(prompts).toHaveLength(2);
+    expect(prompts.every(p => p.startsWith('mainnotes'))).toBe(true);
+    expect(runs.get(normal)).toMatchObject({status:State.done, meteredTokens:10, checkpoint:null});
+    expect(runs.get(normal)?.meteredUsd).toBeCloseTo(0.010005,8);
+    expect(runs.get(expired)).toMatchObject({status:State.failed, failure:Failure.timeout, dispatched:0});
+    expect(runs.get(expensive)).toMatchObject({status:State.failed, failure:Failure.budget, dispatched:0});
+    expect(runs.get(overrun)).toMatchObject({status:State.review, failure:Failure.budget, meteredTokens:14});
+  } finally { await runs.drain(); db.close(); vi.unstubAllEnvs(); }
+});
+
+test('task model routing rejects unknown models and routes only the configured task type', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    vi.stubEnv('TASK_MODELS','{"team":"absent"}');
+    expect(() => createRuns(db,undefined,'model')).toThrow('Invalid TASK_MODELS');
+    vi.stubEnv('TASK_MODELS','{"team":"model"}');
+    const runs = createRuns(db,undefined,'model');
+    runs.selectModel('other');
+    expect(JSON.parse(runs.claim({prompt:'plain'}).snapshot).model).toBe('other');
+    expect(JSON.parse(runs.claim({prompt:'team',team:[Specialist.planner]}).snapshot).model).toBe('model');
+  } finally { db.close(); vi.unstubAllEnvs(); }
+});
+
+test('parallel approvals resume with one shared permit only after both have settled', async () => {
+  vi.stubEnv('MODEL_CONCURRENCY','1');
+  const results: boolean[] = [];
+  const { db, runs } = fixture(async function* (_, _prompt, _signal, _request, dispatch, accepted,
+    _observe, _context, _model, _meter, authorize) {
+    dispatch(); accepted();
+    await Promise.all([1,2].map(async n => results.push(await authorize!(Tool.write,{n}))));
+    expect(runs.quota.status().active).toBe(1);
+    yield 'ok';
+  });
+  try {
+    const run = runs.claim({prompt:'two approvals'});
+    runs.launch(run);
+    await vi.waitFor(() => expect(runs.approvals.list()).toHaveLength(2));
+    const [one,two] = runs.approvals.list();
+    runs.approvals.decide(one.id,run.id,Decision.allow);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(results).toEqual([]);
+    expect(runs.quota.status().active).toBe(0);
+    runs.approvals.decide(two.id,run.id,Decision.deny);
+    await runs.drain();
+    expect(results.sort()).toEqual([false,true]);
+    expect(runs.get(run.id)?.status).toBe(State.done);
+    expect(runs.quota.status().active).toBe(0);
+  } finally { runs.approvals.cancel(); await runs.drain(); db.close(); vi.unstubAllEnvs(); }
 });

@@ -2,7 +2,6 @@ import './plugins.css';
 
 import { ArrowUpRight, Plus, Puzzle, X } from 'lucide-react';
 import { Component, type ReactNode, type Ref, useCallback, useImperativeHandle, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 
 import { Density, type Label, type Manifest, manifestLimit, newer, Palette, PluginAction as Action, pluginLimit, Signal, Slot, Tab, validManifest, Widget, Width } from '../uiPlugins';
 import { download } from './download';
@@ -174,7 +173,7 @@ export function PluginManager({ state, managed, standalone, opener }: {
     {t(current ? 'upgrade' : 'publish')}</button>;
   return <>
     <button type="button" title={t('plugins')} aria-label={t('plugins')} onClick={open}><Puzzle />{standalone && t('plugins')}</button>
-    {createPortal(<dialog className="plugin-manager" data-editing={!!draft} ref={modal} onClose={() => setOpened(false)} aria-label={t('plugins')} onClickCapture={() => report('')}>
+    <dialog className="plugin-manager" data-editing={!!draft} ref={modal} onClose={() => setOpened(false)} aria-label={t('plugins')} onClickCapture={() => report('')}>
       <div className="tools"><b>{t('plugins')}</b>
         <small>{snapshot ? t('revision') + ' ' + snapshot.revision : !offline && t('loading')}</small>
         <button onClick={refresh}>{t('refresh')}</button>
@@ -237,7 +236,7 @@ export function PluginManager({ state, managed, standalone, opener }: {
         </>}
       </fieldset>}
       <output>{message}</output>
-    </dialog>, document.body)}
+    </dialog>
   </>;
 }
 

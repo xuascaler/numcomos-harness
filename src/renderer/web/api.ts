@@ -1,6 +1,7 @@
 import { AgentId } from '@shared/agent';
 
 import { AGENT_HEADER, DIRECTORY_HEADER } from '../../web/workspaces/constants';
+import { enterprise } from './enterpriseHost';
 
 type Session = { id?: string; agentId?: string; cwd?: string };
 let currentAgent: () => string = () => AgentId.Main;
@@ -28,7 +29,11 @@ export function agentCwd(id = getAgentId()) {
   return directories.get(id) || defaultDirectory();
 }
 
-export function apiFetch(path: string, init: RequestInit = {}, agentId = getAgentId(), cwd?: string): Promise<Response> {
+export async function apiFetch(path: string, init: RequestInit = {}, agentId = getAgentId(), cwd?: string): Promise<Response> {
+  if (enterprise) {
+    const { enterpriseRequest } = await import('./enterpriseApi');
+    return enterpriseRequest(enterprise, path, init);
+  }
   const headers = new Headers(init.headers);
   headers.set('X-Lobster-Web', '1');
   if (!headers.has(AGENT_HEADER)) headers.set(AGENT_HEADER, agentId);

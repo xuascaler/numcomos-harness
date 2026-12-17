@@ -23,6 +23,7 @@ import { scheduledTaskService } from '../../services/scheduledTask';
 import { RootState } from '../../store';
 import type { Model } from '../../store/slices/modelSlice';
 import { resolveOpenClawModelRef, toOpenClawModelRef } from '../../utils/openclawModelRef';
+import { enterprise } from '../../web/enterpriseHost';
 import { TaskExecution, taskExecution, validateExecution, withTaskExecution } from '../../web/TaskExecution';
 import Modal from '../common/Modal';
 import ModelSelector from '../ModelSelector';
@@ -448,7 +449,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
   const showPopoMentions = isPopoGroupDelivery(form.notifyChannel, form.notifyTo);
   const popoAtUids = showPopoMentions ? [...new Set(form.popoMentions.trim().split(/[\s,，]+/).filter(Boolean))] : [];
   const isSystemEventTask = task?.payload.kind === PayloadKind.SystemEvent;
-  const web = !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
+  const web = !enterprise && !!window.electron?.artifact && 'webWorkspace' in window.electron.artifact;
 
   useEffect(() => {
     const cleanForm = createScheduledTaskFormState(task, fallbackModelRef);
@@ -639,9 +640,9 @@ const TaskForm: React.FC<TaskFormProps> = ({
     if (!form.payloadText.trim()) {
       nextErrors.payloadText = i18nService.t('scheduledTasksFormValidationPromptRequired');
     }
-    if (!isSystemEventTask && !form.modelId.trim()) {
+    if (!enterprise && !isSystemEventTask && !form.modelId.trim()) {
       nextErrors.modelId = i18nService.t('scheduledTasksFormValidationModelRequired');
-    } else if (!isSystemEventTask && !resolvedSelectedModelValue) {
+    } else if (!enterprise && !isSystemEventTask && !resolvedSelectedModelValue) {
       nextErrors.modelId = i18nService.t('scheduledTasksFormValidationModelUnavailable');
     }
 
@@ -1718,7 +1719,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
               >
                 <ArrowsPointingOutIcon className="h-4 w-4" />
               </button>
-              {!isSystemEventTask && (
+              {!enterprise && !isSystemEventTask && (
                 <div className="flex items-center gap-2 px-2 py-1 border-t border-border/40">
                   <ModelSelector
                     dropdownDirection="up"
@@ -1728,7 +1729,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
                 </div>
               )}
             </div>
-            {!isSystemEventTask && (errors.modelId || selectedModelIsInvalid) && (
+            {!enterprise && !isSystemEventTask && (errors.modelId || selectedModelIsInvalid) && (
               <p className={errorClass}>
                 {errors.modelId || i18nService.t('scheduledTasksFormValidationModelUnavailable')}
               </p>
@@ -1737,7 +1738,8 @@ const TaskForm: React.FC<TaskFormProps> = ({
           </div>
 
           {/* Notification */}
-          {renderNotifyRow()}
+          {enterprise && <p className="text-sm text-secondary">{i18nService.t('webTaskPolicy')}</p>}
+          {!enterprise && renderNotifyRow()}
           {web && (
             <TaskExecution fields={form.execution} onChange={execution => updateForm({ execution })}
               recipient={showConversationSelector ? {

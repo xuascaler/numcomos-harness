@@ -152,6 +152,7 @@ import { setActiveSkillIds } from './store/slices/skillSlice';
 import type { Agent } from './types/agent';
 import { CoworkCollaborationMode, type CoworkPermissionResult } from './types/cowork';
 import { MainView } from './types/navigation';
+import { compactServerView } from './web/enterpriseHost';
 
 const AGENT_TASK_SLOT_SHORTCUT_ACTIONS = [
   ShortcutAction.OpenAgentTask1,
@@ -253,7 +254,7 @@ const App: React.FC = () => {
   const [initError, setInitError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<ToastEventDetail | null>(null);
   const [, forceLanguageRefresh] = useState(0);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(compactServerView);
   const [taskFilter, setTaskFilter] = useState<SidebarTaskFilter>(DEFAULT_SIDEBAR_TASK_FILTER);
   const [sidebarWidth, setSidebarWidth] = useState(260);
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateRuntimeState>({
@@ -358,7 +359,7 @@ const App: React.FC = () => {
       source: 'first_run_gate',
     });
     setMainView(MainView.Cowork);
-    setIsSidebarCollapsed(false);
+    setIsSidebarCollapsed(compactServerView());
   }, [shouldShowNewUserOnboarding]);
 
   const waitWithTimeout = useCallback(

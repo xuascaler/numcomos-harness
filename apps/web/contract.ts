@@ -15,6 +15,8 @@ export const Delivery = {
 export type Delivery = typeof Delivery[keyof typeof Delivery];
 export type DeliverySummary = { delivery: Delivery; denied: number; timeouts: number };
 export type Metrics = {
+  history?: { at: number; archiveDays: number; usageDays: number; summaries: number; snapshots: number; blobs: number; archived: number; original: number; stored: number };
+  workspace?: { used: number; limit: number };
   queue?: { limit: number; active: number; queued: number };
   providers?: { provider: string; admitted: number; cancelled: number; wait: number; input: number; output: number }[];
   delivered?: number; missing?: number; denied?: number; timeouts?: number;
@@ -32,13 +34,48 @@ export type ConfigIntent = {
   state: ChangeState; endpoint: string | null; provider: string | null; revision: number | null;
   cpu: number | null; memory: number | null;
 };
+export const Scope = { enterprise: 'enterprise', team: 'team', user: 'user', provider: 'provider' } as const;
+export type Scope = typeof Scope[keyof typeof Scope];
+export const BudgetField = {
+  parallel: 'parallel', dayTokens: 'dayTokens', monthTokens: 'monthTokens', dayUsd: 'dayUsd', monthUsd: 'monthUsd',
+} as const;
+export type BudgetField = typeof BudgetField[keyof typeof BudgetField];
+export type BudgetRule = { scope: Scope; name: string; members?: string[] } & Partial<Record<BudgetField, number>>;
+export type Bill = { day: string; owner: string; team: string; provider: string; model: string;
+  input: number; output: number; usd: number; calls: number; estimated: number; failures: number; unpriced: number };
+export type Resources = { revision: number; rules: BudgetRule[]; bills: Bill[]; today: string;
+  active: Pick<Bill, 'owner' | 'team' | 'provider'>[] };
+export function matchesRule(rule: BudgetRule, item: Pick<Bill, 'owner' | 'team' | 'provider'>) {
+  switch (rule.scope) {
+    case Scope.enterprise: return true;
+    case Scope.team: return item.team === rule.name;
+    case Scope.user: return item.owner === rule.name;
+    case Scope.provider: return item.provider === rule.name;
+  }
+}
 export const ServiceRole = { control: 'control', scheduler: 'scheduler' } as const;
 export type ServiceRole = typeof ServiceRole[keyof typeof ServiceRole];
 export type ServiceHealth = {
   controls: number; schedulers: number; schedulerSeen: string | null;
   requests: number; changes: number; pending: number;
 };
+export const Pressure = {
+  overdue: 'overdue', lag: 'lag', queued: 'queuedStarts', models: 'modelQueue',
+} as const;
+export const Severity = { warning: 'warning', critical: 'critical' } as const;
+export type Severity = typeof Severity[keyof typeof Severity];
+export type MonitorAlert = {
+  id: string; severity: Severity; value: number; threshold: number;
+  field: typeof Pressure[keyof typeof Pressure] | Exclude<typeof BudgetField[keyof typeof BudgetField], 'parallel'>;
+  scope?: Scope; name?: string; period?: string; limit?: number;
+};
+export type MonitorSummary = {
+  at: number; enabled: boolean; alerts: MonitorAlert[]; pending: number;
+  limits: Record<typeof Pressure[keyof typeof Pressure] | 'budgetPercent', number>;
+};
 export type Fleet = {
+  monitor?: MonitorSummary;
+  dispatch?: { polling: number; queued: number; starting: number; warm: number; faults: number; overdue: number; lag: number };
   services?: ServiceHealth;
   providers: ModelProvider[]; vault: boolean;
   scalable: boolean; configurable: boolean; endpoints: string[]; webhook: boolean;
@@ -55,8 +92,11 @@ export type Account = { owner: string; label: string | null; enabled: boolean; a
 export type Skill = { slug: string; version: string; content: string; publisher: string;
   digest: string; installed: boolean; retired: boolean };
 export const transferLimit = 8 * 1024 * 1024;
-export type FileEntry = { name: string; directory: boolean; size: number };
+export type FileEntry = { name: string; directory: boolean; size: number; modifiedAt?: number; path?: string };
 export const Office = { word: 'docx', sheet: 'xlsx', slides: 'pptx' } as const;
+export const EditorAction = {
+  open: 'open', read: 'read', create: 'create', save: 'save', checkpoint: 'checkpoint', discard: 'discard',
+} as const;
 export type Office = typeof Office[keyof typeof Office];
 export const officeKind = (path: string) => Object.values(Office).find(ext => path.toLowerCase().endsWith('.' + ext));
 export type OfficeTarget = { page: number } & ({ cell: string } | { paragraph: number; run: number });
@@ -86,14 +126,15 @@ export const Route = {
   submissions: '/api/submissions', approvals: '/api/approvals', fork: '/api/sessions/fork',
   uiPlugins: '/api/ui-plugins', pluginHealth: '/api/ui-plugins/health',
   extensions: '/api/extensions', skillPreview: '/api/extensions/preview',
-  office: '/api/office', officePreview: '/api/office/preview', officeApply: '/api/office/apply',
-  folder: '/api/folder', transfer: '/api/transfer',
+  office: '/api/office', officePreview: '/api/office/preview', officeApply: '/api/office/apply', editor: '/api/office/editor',
+  folder: '/api/folder', transfer: '/api/transfer', rename: '/api/files/rename',
+  metrics: '/metrics', resources: '/api/admin/resources', reservation: '/internal/model/reserve', settlement: '/internal/model/settle',
   ops: '/api/admin/operations', restart: '/internal/restart', signIn: '/api/auth/token',
   users: '/api/admin/users', skills: '/api/skills', auth: '/api/auth/status',
   login: '/api/auth/login', callback: '/api/auth/callback', logout: '/api/auth/logout',
   control: '/internal/runtime', identity: '/api/identity',
   runs: '/api/runs',
-  files: '/api/files', tasks: '/api/tasks', agent: '/api/agent',
+  files: '/api/files', tasks: '/api/tasks', taskHistory: '/api/task-history', agent: '/api/agent',
   sessions: '/api/sessions', chat: '/api/chat', models: '/v1/models',
   completions: '/v1/chat/completions', live: '/livez', ready: '/readyz',
 } as const;
@@ -101,7 +142,11 @@ export const State = {
   waiting: 'waiting', running: 'running', failed: 'failed', done: 'done',
   review: 'review', cancelled: 'cancelled', cancelling: 'cancelling', archived: 'archived',
 } as const;
+export const Phase = { queue: 'queued', team: 'consulting', model: 'inferring', tool: 'usingTool', approval: 'approving', save: 'committing' } as const;
+export type Phase = typeof Phase[keyof typeof Phase];
+export type RunLimits = { tokens?: number; seconds?: number; usd?: number; priority?: number };
 export const Failure = {
+  budget: 'budget',
   restart: 'restart', timeout: 'timeout', execution: 'execution', storage: 'storage',
   uncertain: 'uncertain', cancellation: 'cancellation', legacy: 'legacy',
 } as const;
@@ -113,14 +158,18 @@ export const Progress = {
 } as const;
 export const Action = { guidance: 'guidance', cancel: 'cancel', acknowledge: 'acknowledge', events: 'events' } as const;
 export type Run = DeliverySummary & {
-  cursor: number; id: string; taskId: string | null; session: string; prompt: string;
+  meteredTokens?: number; meteredUsd?: number | null;
+  phase?: Phase; cursor: number; id: string; taskId: string | null; session: string; prompt: string;
   scheduledAt: number | null; started: number; finished: number | null; status: Task['status'];
   failure: Failure | null; deleted: number; snapshot: string; requestId: string; native: string | null;
 };
 export type RunEvent = { seq: number; at: number; kind: string; text: string };
 export const isActive = (status: Task['status']) => status === State.running || status === State.cancelling;
+export const onceSchedule = '@once';
 export type Task = {
-  readOnly: number; delivery: Delivery | null; denied: number; timeouts: number; expectedFile: string | null;
+  name?: string; enabled?: number; created?: number; updated?: number;
+  latest?: string; started?: number; finished?: number;
+  limits?: string; readOnly: number; delivery: Delivery | null; denied: number; timeouts: number; expectedFile: string | null;
   id: string; schedule: string; zone: string; prompt: string; due: number;
   status: typeof State[keyof typeof State]; result: string | null };
 export const Role = { user: 'user', assistant: 'assistant' } as const;

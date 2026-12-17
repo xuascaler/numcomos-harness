@@ -1,6 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
@@ -13,13 +12,15 @@ import { validTeam } from './collaboration';
 import { previewSkill } from './extensions';
 import { sampler } from './metrics';
 import { officeBytes } from './office';
+import { officeEditor } from './officeEditor';
 import { officeEdits } from './officeEdits';
+import { rendererAssets } from './rendererAssets';
 import { atomic, Conflict, createRuns } from './runs';
 import { sessions } from './sessions';
 import { createTasks } from './tasks';
 import { localPlugins } from './uiPlugins';
 
-type Config = { database: string; token: string; model: string; endpoint: string; key: string; owner?: string };
+type Config = { gateway?: { key: string; endpoint: string }; database: string; token: string; model: string; endpoint: string; key: string; owner?: string };
 const Method = { get: 'GET', post: 'POST', delete: 'DELETE' } as const;
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest();
 
@@ -65,13 +66,7 @@ async function send(res: ServerResponse, frame: Frame, signal: AbortSignal) {
 }
 
 export function createBackend(config: Config, localUI = false, agent?: Agent) {
-  const assets = new Map<string, [string, Buffer]>();
-  if (localUI) {
-    assets.set('/', ['text/html', readFileSync('ui/index.html')]);
-    assets.set('/app.js', ['text/javascript', readFileSync('dist/app.js')]);
-    assets.set('/app.css', ['text/css', readFileSync('dist/app.css')]);
-    assets.set('/logo.png', ['image/png', readFileSync('../../public/logo.png')]);
-  }
+  const assets = localUI ? rendererAssets() : undefined;
   if (!/^\S{32,}$/.test(config.token) || !config.key || !config.model ||
       !/^https?:$/.test(new URL(config.endpoint).protocol)) throw new Error('Invalid server configuration');
   const db = new DatabaseSync(config.database);
@@ -89,8 +84,16 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   const provider = process.env.MODEL_PROVIDER_ID || new URL(config.endpoint).origin;
   const runs = createRuns(db, agent, config.model, provider);
   const edits = agent && officeEdits(db, runs, agent.files);
+  const editor = agent && officeEditor(db, agent.files);
   const tasks = createTasks(db, runs);
   const sample = sampler(db, agent?.files.root ?? '.', runs.quota.status);
+  const cleanup = () => {
+    try { runs.compact(); }
+    catch { console.error('[Web] History compaction failed'); }
+  };
+  cleanup();
+  const maintenance = setInterval(cleanup, 60000);
+  maintenance.unref();
   const defaultModel = config.model;
   let paused = false;
   let restarting = false;
@@ -110,6 +113,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   async function follow(id: string, res: ServerResponse, signal: AbortSignal) {
     res.setHeader('Content-Type', 'application/x-ndjson');
     res.setHeader('X-Run-Id', id);
+    res.setHeader('X-Lobster-Session', runs.get(id)!.session);
     res.flushHeaders();
     let after = 0;
     while (!signal.aborted) {
@@ -146,13 +150,15 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
     let counted = false;
     let release: (() => void) | undefined;
     try {
-      const asset = assets.get(url);
-      if (method === Method.get && asset) {
-        res.setHeader('Content-Type', asset[0]);
-        res.end(asset[1]);
+      const asset = method === Method.get ? assets?.(url) : undefined;
+      if (asset) {
+        res.setHeader('Content-Type', asset.type);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end(asset.body);
         return;
       }
       if (method === Method.get && url === Route.live) return reply(200);
+      if (!config.owner && method === Method.get && url === Route.auth) return reply(200, { managed: false });
       if (method === Method.get && url === Route.ready) {
         if (agent && !agent.ready()) return reply(503);
         db.prepare('SELECT seq FROM turns LIMIT 1').get();
@@ -167,7 +173,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         const status = () => {
           const held = db.prepare('SELECT 1 FROM task_runs WHERE status IN (?,?,?) LIMIT 1')
             .get(State.running, State.cancelling, State.review);
-          const due = db.prepare('SELECT min(due) AS n FROM tasks WHERE status NOT IN (?,?)')
+          const due = db.prepare('SELECT min(due) AS n FROM tasks WHERE enabled=1 AND status NOT IN (?,?)')
             .get(State.review, State.running)?.n;
           return { owner: config.owner, generation, skills, paused, model: config.model, defaultModel,
             busy: !!held || busy > 0 || active.size > 0, due };
@@ -242,7 +248,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         return reply(await agent.market.change(input));
       }
       if (url === Route.agent && method === Method.get) return reply(200, {
-        scope: (config.owner ?? '') + '/' + history.scope, enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,
+        scope: (config.owner ?? '') + '/' + history.scope, model: config.model, enabled: !!agent, ready: agent?.ready() ?? false, mcp: agent?.mcp,
         active: db.prepare('SELECT COUNT(*) AS n FROM task_runs WHERE status IN (?,?)')
           .get(State.running, State.cancelling)?.n,
       });
@@ -277,8 +283,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         const run = runs.get(parts[3]);
         if (!run) return reply(404);
         if (method === Method.get && parts[4] === 'files' && parts[5]) {
-          const file = db.prepare('SELECT name,content,size,digest FROM run_files WHERE runId=? AND id=?')
-            .get(run.id, parts[5]);
+          const file = runs.file(run.id, parts[5]);
           return file ? reply(200, file) : reply(404);
         }
         if (method === Method.get && parts[4] === Action.events) {
@@ -315,6 +320,9 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         res.end(file);
         return;
       }
+      if (editor && path.pathname === Route.editor && method === Method.post) {
+        return reply(200, editor(path.searchParams, await bytes(req, transferLimit)));
+      }
       if (agent && path.pathname === Route.office) {
         const name = path.searchParams.get('name') ?? '';
         if (method === Method.get) {
@@ -336,11 +344,16 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
       }
       if (agent && path.pathname === Route.folder) {
         const name = path.searchParams.get('name') ?? '';
-        if (method === Method.get) return reply(200, agent.files.entries(name));
+        if (method === Method.get) return reply(200, path.searchParams.has('recursive')
+          ? agent.files.inventory(name) : agent.files.entries(name, path.searchParams.has('metadata')));
         if (method === Method.post) {
           agent.files.mkdir(name);
           return reply(201);
         }
+      }
+      if (agent && url === Route.rename && method === Method.post) {
+        const input = await body(req);
+        return reply(200, { filePath: agent.files.rename(input?.filePath, input?.name) });
       }
       if (agent && path.pathname === Route.transfer) {
         const name = path.searchParams.get('name');
@@ -375,11 +388,14 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         else agent.files.remove(data?.name);
         return reply(204);
       }
+      if (agent && path.pathname === Route.taskHistory && method === Method.get) return reply(200, tasks.history(path.searchParams));
       if (agent && url === Route.tasks) {
         if (method === Method.get) return reply(200, tasks.list());
         if (method === Method.post) {
           const data = await body(req);
-          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone, data?.expectedFile, data?.readOnly) });
+          if (typeof data?.id === 'string') return reply(200, { id: tasks.edit(data) });
+          return reply(201, { id: tasks.add(data?.prompt, data?.schedule, data?.zone, data?.expectedFile,
+            data?.readOnly, data?.limits, data?.name, data?.at, data?.enabled) });
         }
         if (method === Method.delete) {
           const data = await body(req);
@@ -390,8 +406,22 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         return reply(200, { object: 'list', data: [{ id: config.model, object: 'model' }] });
       }
       if (method === Method.get && path.pathname === Route.sessions) return reply(200, history.list(path.searchParams));
+      if (method === Method.post && path.pathname === Route.sessions && path.searchParams.has('renderer')) {
+        return reply(200, history.list(path.searchParams, (await body(req))?.ids));
+      }
       const id = /^\/api\/sessions\/([a-f0-9-]{36})$/.exec(path.pathname)?.[1];
+      if (id && method === Method.post) {
+        const info = history.update(id, await body(req));
+        return info ? reply(200, info) : reply(404);
+      }
       if (id && method === Method.get) {
+        if (path.searchParams.has('renderer')) {
+          const info = history.display(id);
+          if (!info) return reply(404);
+          if (path.searchParams.has('rail')) return reply(200, { items: history.rail(id, Number(info.updatedAt)) });
+          if (path.searchParams.has('offset')) return reply(200, { ...info, ...history.window(id, path.searchParams) });
+          return reply(200, { ...info, ...history.page(id, path.searchParams.get('before')) });
+        }
         if (!path.searchParams.has('page') && !path.searchParams.has('before')) {
           return reply(200, history.page(id, null, -1).messages);
         }
@@ -423,8 +453,10 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
             (input.id !== undefined && typeof input.id !== 'string')) return reply(400);
         const session = input.id ?? randomUUID();
         if (active.has(session)) return reply(409);
-        const messages = history.page(session, null).messages;
+        const { messages, skipped } = history.page(session, null);
         if (input.id !== undefined && !messages.length) return reply(404);
+        // The renderer numbers messages from the start of the complete transcript, including older pages.
+        res.setHeader('X-Lobster-Message-Offset', skipped * 2 + messages.length);
         const team = input.team ?? [];
         if (!validTeam(team)) return reply(400);
         const branch = db.prepare('SELECT 1 FROM session_branches WHERE session=?').get(session);
@@ -442,14 +474,15 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         payload = { model: config.model, messages, stream: true };
       }
       release = await runs.quota.acquire(ModelRole.gateway, signal);
-      const upstream = await fetch(config.endpoint, {
+      const target = config.gateway ?? config;
+      const upstream = await fetch(target.endpoint, {
         method: Method.post, signal, redirect: 'error',
-        headers: { Authorization: 'Bearer ' + config.key, 'Content-Type': 'application/json' },
+        headers: { Authorization: 'Bearer ' + target.key, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       if (!upstream.ok || !upstream.body) {
         await upstream.body?.cancel();
-        return reply(502);
+        return reply(config.gateway && [400, 402, 429].includes(upstream.status) ? upstream.status : 502);
       }
       if (gateway) {
         res.setHeader('Content-Type', input.stream ? 'text/event-stream' : 'application/json');
@@ -457,6 +490,8 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
         return;
       }
       res.setHeader('Content-Type', 'application/x-ndjson');
+      res.setHeader('X-Lobster-Session', lock!);
+      res.flushHeaders();
       let answer = '';
       for await (const text of deltas(upstream)) {
         answer += text;
@@ -481,6 +516,7 @@ export function createBackend(config: Config, localUI = false, agent?: Agent) {
   });
   server.on('close', async () => {
     clearInterval(timer);
+    clearInterval(maintenance);
     runs.approvals.cancel();
     await runs.drain();
     db.close();

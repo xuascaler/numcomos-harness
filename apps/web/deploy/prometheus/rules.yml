@@ -1,0 +1,33 @@
+groups:
+  - name: lobster-enterprise
+    rules:
+      - alert: LobsterScrapeUnavailable
+        expr: up{job="lobster-control"} == 0 or absent(up{job="lobster-control"})
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Control service metrics are unavailable"}
+      - alert: LobsterSchedulerUnavailable
+        expr: lobster_service_replicas{job="lobster-control",role="scheduler"} < 1
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "No scheduler is reporting a heartbeat"}
+      - alert: LobsterBudgetWarning
+        expr: lobster_alerts{job="lobster-control",kind="budget"} > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "Model spending or token usage has crossed a warning threshold"}
+      - alert: LobsterBudgetExhausted
+        expr: lobster_alerts{job="lobster-control",kind="exhausted"} > 0
+        for: 30s
+        labels: {severity: critical}
+        annotations: {summary: "A model budget is exhausted"}
+      - alert: LobsterBacklog
+        expr: lobster_alerts{job="lobster-control",kind="backlog"} > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Scheduling delay or queue depth is above its threshold"}
+      - alert: LobsterNotificationPending
+        expr: lobster_pending_notifications{job="lobster-control"} > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Notification delivery has been pending for five minutes"}

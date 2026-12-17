@@ -2,6 +2,8 @@ import { readFileSync, statfsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { Delivery, type Metrics, Progress, State } from '../contract';
+import { historyStats } from './historyStorage';
+import { workspaceStats } from './workspace';
 
 function cgroup(file: string) {
   try { return readFileSync('/sys/fs/cgroup/' + file, 'utf8').trim(); }
@@ -17,6 +19,8 @@ export function sampler(db: DatabaseSync, root: string, queue?: () => Metrics['q
     !rate || ![rate.input, rate.output].every(n => Number.isFinite(n) && n >= 0))) throw new Error('Invalid MODEL_PRICING');
   let previous: { at: number; used: number } | undefined;
   let cached: Metrics | undefined;
+  let details: Partial<Metrics> = {};
+  let refreshAt = 0;
   let expires = 0;
   db.exec(`CREATE INDEX IF NOT EXISTS tool_history ON run_events(kind,seq);
     CREATE INDEX IF NOT EXISTS recent_runs ON task_runs(started)`);
@@ -42,8 +46,13 @@ export function sampler(db: DatabaseSync, root: string, queue?: () => Metrics['q
       FROM task_runs WHERE started>=?`).get(State.done, State.failed, State.cancelled, Delivery.delivered, Delivery.missing, since)!;
     const pending = (state: string) => Number(db.prepare('SELECT count(*) AS n FROM task_runs WHERE status=?')
       .get(state)?.n);
+    if (now >= refreshAt) {
+      refreshAt = now + 60000;
+      details = { history: historyStats(db) };
+      try { details.workspace = workspaceStats(root); } catch { /* A file changed during the scan. */ }
+    }
     cached = {
-      queue: queue?.(),
+      ...details, queue: queue?.(),
       providers: db.prepare(`WITH slots AS (
           SELECT provider,sum(1-cancelled) AS admitted,sum(cancelled) AS cancelled,sum(wait) AS wait
           FROM model_slots WHERE at>=? GROUP BY provider

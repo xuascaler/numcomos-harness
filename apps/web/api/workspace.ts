@@ -14,8 +14,28 @@ export function validWorkspacePath(name: unknown): name is string {
   return parts.length <= 16 && parts.every(valid);
 }
 
+export function workspaceStats(root: string) {
+  const limit = Number(process.env.WORKSPACE_QUOTA_MB ?? 0) * 1048576;
+  if (!limit) return;
+  let used = 0;
+  const folders = [root];
+  while (folders.length) {
+    const dir = folders.pop()!;
+    if (!lstatSync(dir).isDirectory()) throw new RangeError();
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const entry = lstatSync(path);
+      if (entry.isDirectory()) folders.push(path);
+      else if (entry.isFile()) used += entry.size;
+    }
+  }
+  return { used, limit };
+}
+
 export class Workspace {
   constructor(readonly root: string) {
+    const quota = Number(process.env.WORKSPACE_QUOTA_MB ?? 0);
+    if (!Number.isSafeInteger(quota) || quota < 0 || quota > 1e8) throw new Error('Invalid workspace quota');
     mkdirSync(root, { recursive: true });
   }
 
@@ -40,14 +60,15 @@ export class Workspace {
     } finally { for (const fd of handles) closeSync(fd); }
   }
 
-  entries(folder = '') {
+  entries(folder = '', metadata = false) {
     return this.access(folder ? folder + '/index' : 'index', (_, parent) => {
       const entries: FileEntry[] = [];
       for (const name of readdirSync(parent)) {
         if (!valid(name)) continue;
         const stat = lstatSync(join(parent, name), { throwIfNoEntry: false });
         if (stat && (stat.isDirectory() || (stat.isFile() && stat.nlink === 1))) {
-          entries.push({ name, directory: stat.isDirectory(), size: stat.size });
+          entries.push({ name, directory: stat.isDirectory(), size: stat.size,
+            ...(metadata && { modifiedAt: Math.trunc(stat.mtimeMs) }) });
         }
       }
       return entries.sort((a,b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
@@ -56,6 +77,38 @@ export class Workspace {
 
   list(folder = '') {
     return this.entries(folder).map(e => (folder ? folder + '/' : '') + e.name + (e.directory ? '/' : ''));
+  }
+
+  inventory(folder = '') {
+    const queue = [folder];
+    const files: FileEntry[] = [];
+    let remaining = 10000;
+    while (queue.length) {
+      const prefix = queue.pop()!;
+      for (const entry of this.entries(prefix, true)) {
+        if (--remaining < 0) throw new RangeError();
+        const path = prefix ? prefix + '/' + entry.name : entry.name;
+        if (entry.directory) {
+          if (path.split('/').length < 16) queue.push(path);
+        } else files.push({ ...entry, path });
+      }
+    }
+    return files;
+  }
+
+  rename(name: unknown, target: unknown) {
+    if (typeof name !== 'string' || typeof target !== 'string' || !valid(target)) throw new SyntaxError();
+    if (officeKind(name) !== officeKind(target)) throw new SyntaxError();
+    return this.access(name, (path, parent) => {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.nlink !== 1) throw new RangeError();
+      if (basename(path) === target) return name;
+      // Link first so a concurrent upload can never be overwritten by rename.
+      const destination = join(parent, target);
+      linkSync(path, destination);
+      try { unlinkSync(path); } catch (error) { unlinkSync(destination); throw error; }
+      return name.slice(0, name.lastIndexOf('/') + 1) + target;
+    });
   }
 
   mkdir(name: unknown) {
@@ -86,6 +139,12 @@ export class Workspace {
 
   private save(name: unknown, bytes: Buffer, unique: boolean, exclusive = false) {
     return this.access(name, (path, parent) => {
+      const quota = workspaceStats(this.root);
+      if (quota) {
+        const prior = unique ? undefined : lstatSync(path, { throwIfNoEntry: false });
+        const replaced = prior?.isFile() && prior.nlink === 1 ? prior.size : 0;
+        if (bytes.length > replaced && quota.used - replaced + bytes.length > quota.limit) throw new RangeError();
+      }
       const tmp = join(parent, '.' + randomUUID());
       const file = basename(path);
       const index = file.lastIndexOf('.');

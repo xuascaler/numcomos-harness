@@ -31,8 +31,9 @@ const zh: typeof en = {
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
 type Props = { openPlugins: () => void; request: (url: string, init?: RequestInit) => Promise<Response>; managed: boolean; disabled: boolean };
 type Preview = { name?: string; version?: string; content: string; digest: string };
-export function Extensions({ request, managed, disabled, openPlugins }: Props) {
-  const [kind, select] = useState<ExtensionItem['kind']>(Extension.mcp);
+export function Extensions({ request, managed, disabled, openPlugins, section, changed }:
+  Props & { section?: ExtensionItem['kind']; changed?: () => void }) {
+  const [kind, select] = useState<ExtensionItem['kind']>(section ?? Extension.mcp);
   const [items, setItems] = useState<ExtensionItem[]>([]);
   const [shared, setShared] = useState<Skill[]>([]);
   const [offline, warn] = useState(false);
@@ -63,6 +64,7 @@ export function Extensions({ request, managed, disabled, openPlugins }: Props) {
     if (!confirm(name + '\n' + t('confirm'))) return;
     void run(async () => {
       await request(path, { method: 'POST', body: JSON.stringify(payload) });
+      changed?.();
       preview(undefined);
       await load();
       report(t('saved'));
@@ -74,10 +76,10 @@ export function Extensions({ request, managed, disabled, openPlugins }: Props) {
     matches([i.name,i.description,i.content,...(i.tools ?? [])].join(' ')));
   const releases = skills ? shared.filter(s => !s.retired && (!only || s.installed) && matches(s.slug + ' ' + s.content)) : [];
   return <fieldset className="extensions" disabled={busy}>
-    <div className="tools">{Object.values(Extension).map(key =>
+    {!section && <div className="tools">{Object.values(Extension).map(key =>
       <button key={key} aria-current={kind === key} onClick={() => {
         select(key); search(''); filter(false); report('');
-      }}>{t(key)}</button>)}<button onClick={openPlugins}>{t('plugins')}</button></div>
+      }}>{t(key)}</button>)}<button onClick={openPlugins}>{t('plugins')}</button></div>}
     <input type="search" placeholder={t('search')} value={query} onChange={e => search(e.target.value)} />
     <div className="tools">
       <button aria-current={!only} onClick={() => filter(false)}>{t('all')}</button>

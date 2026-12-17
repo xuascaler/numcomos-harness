@@ -6,11 +6,16 @@ import postgres from 'postgres';
 
 import { type Metrics, Observe, Ops, Route } from '../contract';
 import { notifier } from './alerts';
+import { modelReceipt, provisionBudgets, resources } from './budgets';
 import { audit, center, type Directory, installed, migrate } from './center';
+import { claimBatch, provisionDispatch } from './dispatch';
 import type { Scale } from './kubernetes';
+import { monitorAlerts,provisionMonitor } from './monitorAlerts';
+import { sampler, type Thresholds,thresholds } from './monitoring';
 import { observation, observe } from './observations';
 import { operations, provision } from './operations';
 import { pluginHealth, provisionPluginHealth } from './pluginHealth';
+import { exporter } from './prometheus';
 import { type Authorize, coordinator, hasRequests, type Lease, Purpose } from './runtimeLease';
 import { instanceHealth, provisionHealth } from './serviceHealth';
 import { singleSignOn } from './sso';
@@ -18,24 +23,34 @@ import { hash, service, type Tenant } from './tenants';
 import { provisionPlugins, sharedPlugins } from './uiPlugins';
 
 type Options = Directory & {
+  metricsToken?: string;
+  thresholds?: Thresholds;
   database: string;
   scale?: Scale;
   idleMs: number;
   maxConcurrentStarts?: number;
+  warmMs?: number;
   address?: (id: string) => string;
 };
 type Report = { model?: string; defaultModel?: string; paused?: boolean; metrics?: Metrics; skills?: string; owner: string; generation: string; busy: boolean; due: number | null };
 
 export async function platform(options: Options) {
   const limit = options.maxConcurrentStarts ?? 4;
+  const warmMs = options.warmMs ?? 0;
+  if (!Number.isSafeInteger(warmMs) || warmMs < 0 || warmMs > 86400000) throw new Error('Invalid warm duration');
   if (!Number.isSafeInteger(limit) || limit <= 0 || !options.database || !Number.isSafeInteger(options.idleMs) || options.idleMs < 60000) {
     throw new Error('Invalid platform configuration');
   }
+  const metrics = exporter(options.metricsToken, options.users);
+  const limits = options.thresholds ?? thresholds();
   const sql = postgres(options.database, { max: 12, connect_timeout: 5, onnotice: () => {} });
   const sso = singleSignOn(sql, options.oidc);
   const directory = center(sql, options);
   const owners = options.users.map(user => user.id);
+  const byId = new Map(options.users.map(user => [user.id, user]));
   const notify = notifier(sql, options.webhook);
+  const monitor = sampler(sql, owners, limits);
+  const report = monitorAlerts(sql, owners, limits, options.webhook);
   await sql.begin(async tx => {
     await tx`SELECT pg_advisory_xact_lock(185320617)`;
     await tx`CREATE TABLE IF NOT EXISTS lobster_runtimes(
@@ -48,9 +63,12 @@ export async function platform(options: Options) {
     }
     await migrate(tx, options);
     await provision(tx);
+    await provisionDispatch(tx);
+    await provisionBudgets(tx);
     await provisionPlugins(tx);
     await provisionPluginHealth(tx);
     await provisionHealth(tx);
+    await provisionMonitor(tx);
   }).catch(async error => {
     await sql.end({ timeout: 1 });
     throw error;
@@ -121,7 +139,14 @@ export async function platform(options: Options) {
     const result = await leases.perform(user.id, Purpose.request, async lease => {
       generation = await ready(user, lease);
       await leases.guarded(lease, async tx => {
-        await tx`UPDATE lobster_runtimes SET last_active=${Date.now()},sleeping=false,waking=false,
+        const now = Date.now();
+        await tx`UPDATE lobster_runtimes SET last_active=${now},sleeping=false,waking=false,
+          hits=CASE WHEN window_start<${now - 300000} THEN 1 ELSE hits+1 END,
+          window_start=CASE WHEN window_start<${now - 300000} THEN ${now} ELSE window_start END,
+          prewarm_at=CASE WHEN ${warmMs > 0} AND window_start>=${now - 300000} AND hits>=9 AND prewarm_at<=${now}
+            THEN window_start+86100000 ELSE prewarm_at END,
+          warm_until=CASE WHEN ${warmMs > 0} AND window_start>=${now - 300000} AND hits>=9
+            THEN greatest(warm_until,${now + warmMs}::bigint) ELSE warm_until END,
           generation=${generation} WHERE owner=${user.id}`;
         await tx`INSERT INTO lobster_requests VALUES(${requestId},${user.id},clock_timestamp()+interval '200 seconds')`;
       });
@@ -131,14 +156,15 @@ export async function platform(options: Options) {
     return generation;
   }
 
-  async function tick(user: Tenant) {
+  async function tick(user: Tenant, claimed?: Lease) {
     await leases.perform(user.id, Purpose.schedule, async lease => {
       const { row } = lease;
       if (!row.enabled) {
         if (options.scale && (!row.sleeping || row.waking) && !await hasRequests(sql, user.id)) {
+          await leases.guarded(lease, async () => {});
           await options.scale(user.id, 0);
           await leases.guarded(lease, async tx => {
-            await tx`UPDATE lobster_runtimes SET sleeping=true,waking=false,next_due=NULL WHERE owner=${user.id}`;
+            await tx`UPDATE lobster_runtimes SET sleeping=true,waking=false,next_due=NULL,prewarm_at=0,warm_until=0,hits=0 WHERE owner=${user.id}`;
           });
         }
         return 200;
@@ -151,7 +177,7 @@ export async function platform(options: Options) {
       }
       const now = Date.now();
       const active = row.sleeping || generation !== row.generation || report.busy ? now : Number(row.last_active);
-      const sleep = !!options.scale && now - active >= options.idleMs &&
+      const sleep = !!options.scale && Number(row.warm_until) <= now && now - active >= options.idleMs &&
         (row.paused || report.due === null || report.due > now + 60000) &&
         await leases.guarded(lease, async tx => {
           if (await hasRequests(tx, user.id)) return false;
@@ -165,7 +191,13 @@ export async function platform(options: Options) {
           last_active=${active}, next_due=${report.due}, checked=${now} WHERE owner=${user.id}`;
       });
       return 200;
-    });
+    }, undefined, claimed);
+  }
+
+  async function dispatch(capacity: number, onStart: (work: Promise<void>) => void) {
+    const batch = await claimBatch(sql, owners, capacity, !!options.scale, warmMs);
+    for (const lease of batch) onStart(tick(byId.get(lease.row.owner)!, lease));
+    return batch.length;
   }
 
   async function manage(target: Tenant, action: Purpose, authorize: Authorize, actor: string) {
@@ -189,7 +221,7 @@ export async function platform(options: Options) {
         }
       }
       return leases.guarded(lease, async tx => {
-        await tx`UPDATE lobster_runtimes SET sleeping=${action === Ops.sleep},waking=false,last_active=${Date.now()},
+        await tx`UPDATE lobster_runtimes SET sleeping=${action === Ops.sleep},prewarm_at=0,warm_until=0,hits=0,waking=false,last_active=${Date.now()},
           next_due=${due},generation=${generation},checked=0 WHERE owner=${target.id}`;
         await audit(tx, actor, action, target.id);
         return 200;
@@ -205,12 +237,19 @@ export async function platform(options: Options) {
       res.end(JSON.stringify(value));
     };
     try {
+      if (path === Route.metrics) return await metrics(req, res, monitor);
       if (path === Route.live) return reply(200);
       if (path === Route.ready) {
         await sql`SELECT 1`;
         return reply(200);
       }
       const route = path.split('?')[0];
+      if (route === Route.reservation || route === Route.settlement) {
+        const owner = req.headers['x-runtime-owner'];
+        const worker = typeof owner === 'string' ? byId.get(owner) : undefined;
+        if (!worker || hash(req.headers.authorization ?? '') !== hash('Bearer ' + worker.workerToken)) return reply(401);
+        return await modelReceipt(sql, req, worker.id, route === Route.reservation, reply);
+      }
       if (req.method === 'GET' && (route === Route.login || route === Route.callback)) {
         if (!await sso.redirect(req, res, route).catch(() => false)) reply(403);
         return;
@@ -238,11 +277,16 @@ export async function platform(options: Options) {
         return await sharedPlugins(sql, req, account.owner, account.admin, owners,
           tx => directory.verifyAdmin(tx, req, sso.session(req), account.owner), reply);
       }
+      if (route === Route.resources) {
+        if (!account.admin) return reply(403);
+        return await resources(sql, req, owners, account.owner, tx =>
+          directory.verifyAdmin(tx, req, sso.session(req), account.owner), reply);
+      }
       if (path === Route.ops) {
         if (!account.admin) return reply(403);
         return await operations(sql, options, !!options.scale, req,
           tx => directory.verifyAdmin(tx, req, sso.session(req), account.owner), account.owner,
-          manage, reply);
+          manage, reply, monitor, !!options.metricsToken);
       }
       if (path === Route.identity) return reply(200, { ...account, issuer: options.oidc?.issuer });
       if (path === Route.users || path === Route.skills) return await directory.handle(path, req, account, sso.session(req), reply);
@@ -281,6 +325,10 @@ export async function platform(options: Options) {
         if (revision) res.setHeader('x-office-version', revision);
         const runId = response.headers['x-run-id'];
         if (runId) res.setHeader('x-run-id', runId);
+        const session = response.headers['x-lobster-session'];
+        if (session) res.setHeader('x-lobster-session', session);
+        const offset = response.headers['x-lobster-message-offset'];
+        if (offset) res.setHeader('x-lobster-message-offset', offset);
         res.setHeader('x-lobster-owner', user.id);
         if (response.headers['content-disposition'] === 'attachment') res.setHeader('content-disposition', 'attachment');
         res.writeHead(response.statusCode ?? 502, {
@@ -301,7 +349,7 @@ export async function platform(options: Options) {
   });
 
   const health = instanceHealth(sql);
-  return { server, tick, notify, pulse: health.pulse, close: async () => {
+  return { server, tick, dispatch, notify, report, pulse: health.pulse, close: async () => {
     await health.leave().catch(() => {});
     await sql.end({ timeout: 10 });
   } };

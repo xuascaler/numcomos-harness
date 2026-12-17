@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Action, isActive, Progress, Route, type Run, type RunEvent, State } from '../contract';
-import { CollaborationEvent } from './Collaboration';
+import { CollaborationEvent, TeamProgress } from './Collaboration';
 import { DeliveryStatus } from './DeliveryStatus';
 import { GuidanceComposer, GuidanceLog } from './Guidance';
 import { OfficeProof } from './OfficeAssistant';
 import { observeHeaders, sampleTime, useVisibleRevision } from './visibility';
 
 const en = {
+  usage: 'Reported tokens', estimate: 'Estimated cost',
+  queued: 'Queued for model', consulting: 'Consulting specialists', inferring: 'Model running', usingTool: 'Tool running',
+  approving: 'Awaiting approval', committing: 'Saving result', budget: 'Run budget exceeded or pricing unavailable',
   sleeping: 'Asleep · Last sample', wake: 'Wake and refresh', title: 'Run history', older: 'Older', latest: 'Latest', all: 'All runs', cancel: 'Stop',
   done: 'Completed', failed: 'Failed', running: 'Running', waiting: 'Waiting',
   cancelled: 'Cancelled', cancelling: 'Stopping', archived: 'Reviewed', review: 'Review required',
@@ -21,6 +24,9 @@ const en = {
   scheduled: 'Scheduled', manual: 'Manual', chat: 'Chat', active: 'Active', ready: 'Ready', offline: 'Unavailable',
 };
 const zh: typeof en = {
+  usage: '已上报 Token', estimate: '预估费用',
+  queued: '等待模型额度', consulting: '多 Agent 协作中', inferring: '模型推理中', usingTool: '工具执行中',
+  approving: '等待审批', committing: '保存结果中', budget: '超出任务预算或缺少模型定价',
   sleeping: '已休眠 · 上次采样', wake: '唤醒并刷新', title: '执行记录', older: '更早记录', latest: '最新记录', all: '全部执行', cancel: '停止',
   done: '已完成', failed: '失败', running: '运行中', waiting: '等待中',
   cancelled: '已取消', cancelling: '正在停止', archived: '已核对', review: '待核对',
@@ -69,12 +75,13 @@ function Timeline({ run, request }: { run: Run; request: Request }) {
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [request, run.id, run.status, visible]);
-  const evidence = JSON.parse(run.snapshot).evidence;
+  const { team, evidence } = JSON.parse(run.snapshot);
   const saved = events.find(event => event.kind === Progress.applied);
   const proof = events.find(e => e.kind === Progress.delivery);
   const verified = proof && JSON.parse(proof.text).fileId;
   return <div className="timeline">
     {failed && <em>{runLabel('failedLoad')}</em>}
+    {!!team?.length && <TeamProgress team={team} events={events} active={isActive(run.status)} />}
     <small>{run.id} · {run.snapshot}</small>
     {evidence && <OfficeProof evidence={evidence} saved={saved && JSON.parse(saved.text).revision} />}
     {events.filter(e => e.kind === Progress.dispatch || e.kind === Progress.accepted).map(e =>
@@ -174,7 +181,9 @@ export function RunMonitor({ request, view, taskId, clear, changed, onTaskActivi
         {run.started > 0 && ' · ' + new Date(run.started).toLocaleString()}
         {run.finished && run.started > 0 && ' · ' + Math.round((run.finished - run.started) / 1000) + 's'}</small>
       <div>{(JSON.parse(run.snapshot).evidence ? JSON.parse(run.prompt).instruction : run.prompt).slice(0, 120)}</div>
-      <b>{runLabel(run.status)}{run.failure && ' · ' + runLabel(run.failure)}</b>
+      <b>{runLabel(run.status === State.running && run.phase ? run.phase : run.status)}{run.failure && ' · ' + runLabel(run.failure)}</b>
+      {!!run.meteredTokens && <small> · {runLabel('usage')} {run.meteredTokens.toLocaleString()}
+        {run.meteredUsd != null && ` · ${runLabel('estimate')} $${run.meteredUsd.toFixed(6)}`}</small>}
       <DeliveryStatus run={run} task={!!run.taskId} />
       {!!run.deleted && run.status === State.done && <small> · {runLabel('removed')}</small>}
       {!run.deleted && run.status === State.done && <button onClick={() => view(run.session)}>{runLabel('result')}</button>}

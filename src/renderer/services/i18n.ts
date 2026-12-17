@@ -10,7 +10,8 @@ import { pptCoverTranslations } from '../../shared/pptCreation/coverCopy';
 import { modelContextWindowTranslations } from '../../shared/providers/contextWindowCopy';
 import { remoteAgentSettingsTranslations } from '../../shared/remote/agentSettingsCopy';
 import { remoteAnnotationTranslations } from '../../shared/remote/annotationCopy';
-import { webCopy } from '../web/copy';
+import { serverCopy, webCopy } from '../web/copy';
+import { enterprise } from '../web/enterpriseHost';
 import { configService } from './config';
 
 // 支持的语言类型
@@ -13017,7 +13018,7 @@ class I18nService {
 
   // 获取翻译文本
   t(key: string): string {
-    const translation = translations[this.currentLanguage][key];
+    const translation = (enterprise && serverCopy[this.currentLanguage][key]) || translations[this.currentLanguage][key];
     if (!translation) {
       console.warn(`Translation missing for key: ${key} in language: ${this.currentLanguage}`);
       // 尝试从另一种语言获取

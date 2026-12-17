@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 
 import { version } from './package.json';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   root: 'web',
   publicDir: '../public',
   plugins: [react(), {
@@ -37,8 +37,8 @@ export default defineConfig({
   define: { __LOCAL_VERSION__: JSON.stringify(version), __VERSION__: JSON.stringify('0.16.0') },
   build: {
     target: 'es2022',
-    outDir: '../dist-web/ui',
+    outDir: mode === 'enterprise' ? '../dist-web/enterprise' : '../dist-web/ui',
     emptyOutDir: true,
     reportCompressedSize: false,
   },
-});
+}));

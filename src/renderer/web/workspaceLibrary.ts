@@ -10,6 +10,7 @@ import type {
 } from '@shared/library/types';
 
 import { agentCwd, getAgentId } from './api';
+import { enterprise } from './enterpriseHost';
 import { directory, errorMessage, t, virtualPath } from './files';
 import { saveFileCopy } from './workspaceDialog';
 
@@ -25,8 +26,9 @@ async function itemIdForPath(path: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+const starKey = (id: string) => 'lobster-web-stars:' + (enterprise ? enterprise.scope + ':' : '') + id;
 function favorites(agentId: string): string[] {
-  const data = localStorage.getItem('lobster-web-stars:' + agentId);
+  const data = localStorage.getItem(starKey(agentId));
   try { return data ? JSON.parse(data) : []; } catch { return []; }
 }
 
@@ -142,7 +144,7 @@ export function createWorkspaceLibrary(): Window['electron']['library'] {
       const stars = new Set(favorites(agentId));
       if (favorite) stars.add(itemId);
       else stars.delete(itemId);
-      localStorage.setItem('lobster-web-stars:' + agentId, JSON.stringify([...stars]));
+      localStorage.setItem(starKey(agentId), JSON.stringify([...stars]));
       changed(LibraryChangeReason.Favorite);
       return ok({ favorite });
     },

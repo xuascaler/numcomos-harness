@@ -14,6 +14,7 @@ import { listAgents } from './agents';
 import { agentCwd, apiJson, defaultDirectory, getAgentId, postJson } from './api';
 import { claimSession, isWatching, lookupSubmission, observeSession, type RecoveredChange, recoveredChanges, recoverSubmission, snapshotText } from './chatRecovery';
 import { openEcosystemView } from './dshView';
+import { enterprise } from './enterpriseHost';
 import { errorMessage, t } from './files';
 import { imSessionEvents } from './imSessions';
 import { memory, memoryEnabled, setMemoryEnabled } from './memory';
@@ -50,6 +51,23 @@ const permission = channel();
 const dismiss = channel();
 const status = channel();
 const connection = channel();
+export function restoredStream() {
+  let content = '';
+  return (sessionId: string, evt: AgentEvent) => {
+    if (evt.type === EventKind.Delta) {
+      const first = !content;
+      content += evt.text;
+      if (first) message.send({ sessionId, message: {
+        id: evt.messageId, type: AgentRole.Assistant, timestamp: Date.now(), content,
+      } });
+      else update.send({ sessionId, messageId: evt.messageId, content });
+    } else if (evt.type === EventKind.Done) complete.send({ sessionId });
+    else if (evt.type === EventKind.Error) {
+      if (evt.error === AgentError.Cancelled) status.send({ sessionId, status: Status.Idle });
+      else failed.send({ sessionId, error: errorMessage(new Error(evt.error)) });
+    }
+  };
+}
 complete.subscribe(value => { void notices.show((value as { sessionId: string }).sessionId); });
 status.subscribe(value => {
   const event = value as { sessionId: string; status: string };
@@ -74,10 +92,10 @@ function displayContent(item: AgentMessage) {
   return item.role === AgentRole.System && item.metadata?.kind === LocalNotice.Interrupted
     ? t('webSessionInterrupted') : item.content;
 }
-function session(row: AgentSession, agentId: string): CoworkSession {
+function session(row: AgentSession & { messagesOffset?: number; totalMessages?: number }, agentId: string): CoworkSession {
   return {
     ...summary(row, agentId), claudeSessionId: row.claudeSessionId ?? null, modelOverride: row.modelOverride ?? '', thinkingLevel: row.thinkingLevel || '', executionMode: 'local', activeSkillIds: [],
-    systemPrompt: '', messagesOffset: 0, totalMessages: row.messages.length,
+    systemPrompt: '', messagesOffset: row.messagesOffset ?? 0, totalMessages: row.totalMessages ?? row.messages.length,
     messages: row.messages.map((m, index) => ({
       id: m.messageId ?? row.id + '-' + index, type: m.role, timestamp: m.timestamp ?? row.updatedAt, content: displayContent(m), metadata: m.metadata,
     })),
@@ -98,7 +116,7 @@ function pending(sessionId: string, event: NonNullable<AgentSession['approval']>
     toolUseId: event.toolUseId, approval: event.approval } };
 }
 export async function getScheduledSession(id: string, runId: string, agentId: string): Promise<CoworkSessionResult> {
-  const path = AgentRoute.Session(id) + (runId ? '?' + new URLSearchParams({ runId }) : '');
+  const path = AgentRoute.Session(id) + (runId && !enterprise ? '?' + new URLSearchParams({ runId }) : '');
   const row = await apiJson<AgentSession>(path, {}, agentId);
   return { ...success, session: session(row, agentId) };
 }
@@ -143,7 +161,7 @@ function restoreLiveSession(row: AgentSession, agent: string) {
 async function getSession(id: string, restoreApproval = true) {
   const agent = owner(id);
   const row = await apiJson<AgentSession>(AgentRoute.Session(id), {}, agent);
-  if (restoreApproval) restoreLiveSession(row, agent);
+  if (restoreApproval && !enterprise) restoreLiveSession(row, agent);
   if (restoreApproval && row.approval) permission.send(pending(id, row.approval));
   return { ...success, session: session(row, agent) };
 }
@@ -161,7 +179,8 @@ function start(options: CoworkStartOptions & Partial<CoworkContinueOptions>): Pr
     kitIds: options.kitIds, kitReferences: options.kitReferences,
     systemPrompt: options.systemPrompt, thinkingLevel: options.thinkingLevel, message: prompt, submissionId, retryMessageId: options.retryMessageId, model, cwd, activeSkillIds: options.activeSkillIds, sessionId: options.sessionId, filePath: office?.relative };
   return new Promise(resolve => {
-    const ws = new WebSocket('ws://' + location.host + LocalSocket.Path, LocalSocket.Protocol);
+    const host = enterprise;
+    const ws = host ? undefined : new WebSocket('ws://' + location.host + LocalSocket.Path, LocalSocket.Protocol);
     let sessionId = '';
     let finished = false;
     let refreshSkills = false;
@@ -181,7 +200,7 @@ function start(options: CoworkStartOptions & Partial<CoworkContinueOptions>): Pr
       if (refreshAgents) notifyAgentsChanged();
       if (watching && !watching.current()) {
         if (!hydrated) resolve(fail(new Error(AgentError.Cancelled)));
-        ws.close();
+        ws?.close();
         return;
       }
       watching?.release();
@@ -194,9 +213,9 @@ function start(options: CoworkStartOptions & Partial<CoworkContinueOptions>): Pr
       else if (error?.message === AgentError.Cancelled) status.send({ sessionId, status: Status.Idle });
       else if (error) failed.send({ sessionId, error: errorMessage(error) });
       else complete.send({ sessionId });
-      ws.close();
+      ws?.close();
     };
-    ws.onopen = () => ws.send(JSON.stringify({ agentId, input }));
+    if (ws) ws.onopen = () => ws.send(JSON.stringify({ agentId, input }));
     const recover = async (terminalError: AgentError) => {
       if (finished || recovering) return;
       recovering = true;
@@ -230,10 +249,8 @@ function start(options: CoworkStartOptions & Partial<CoworkContinueOptions>): Pr
     const disconnected = (terminalError: AgentError) => {
       void recover(terminalError).catch(error => finish(error instanceof Error ? error : AgentError.Network));
     };
-    ws.onclose = ws.onerror = () => disconnected(AgentError.Provider);
-    ws.onmessage = async ({ data }) => {
+    const receive = async (evt: AgentEvent) => {
       if (finished || recovering) return;
-      const evt = JSON.parse(data) as AgentEvent;
       if (evt.type === EventKind.Session) {
         if (sessionId || !evt.id || (options.sessionId && evt.id !== options.sessionId)) return finish(AgentError.Network);
         sessionId = evt.id;
@@ -307,6 +324,13 @@ function start(options: CoworkStartOptions & Partial<CoworkContinueOptions>): Pr
         else finish(evt.error);
       }
     };
+    if (ws) {
+      ws.onclose = ws.onerror = () => disconnected(AgentError.Provider);
+      ws.onmessage = ({ data }) => receive(JSON.parse(data));
+    } else if (host) {
+      void import('./enterpriseChat').then(({ submit }) => submit(host, input, receive))
+        .catch(() => finish(AgentError.Network));
+    }
   });
 }
 

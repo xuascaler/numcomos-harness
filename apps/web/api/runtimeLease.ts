@@ -10,7 +10,7 @@ export const Purpose = { request: 'request', schedule: 'schedule', wake: Ops.wak
 export type Purpose = typeof Purpose[keyof typeof Purpose];
 export type Authorize = (tx: Tx) => Promise<boolean>;
 export type Runtime = {
-  owner: string; enabled: boolean; sleeping: boolean; generation: string | null; paused: boolean;
+  warm_until: string; owner: string; enabled: boolean; sleeping: boolean; generation: string | null; paused: boolean;
   selected: string | null; last_active: string; next_due: string | null; checked: string;
   metrics: { models: string[] } | null; operation_id: string | null; failed_operation: string | null;
   waking: boolean; occupied: boolean; change_id: string | null;
@@ -28,7 +28,7 @@ export async function provisionLeases(tx: Tx) {
 
 export async function lockRuntime(tx: Tx, owner: string) {
   const [row] = await tx<Runtime[]>`SELECT r.owner,r.sleeping,r.generation,r.paused,r.selected,
-    r.last_active,r.next_due,r.checked,r.metrics,r.operation_id,r.failed_operation,r.waking,r.change_id,a.enabled,
+    r.warm_until,r.last_active,r.next_due,r.checked,r.metrics,r.operation_id,r.failed_operation,r.waking,r.change_id,a.enabled,
     coalesce(operation_until>clock_timestamp(),false) AS occupied
     FROM lobster_runtimes r JOIN lobster_accounts a USING(owner)
     WHERE owner=${owner} FOR UPDATE OF r FOR SHARE OF a`;
@@ -61,7 +61,7 @@ export function coordinator(sql: postgres.Sql, limit: number) {
         }
         if (authorize && (row.sleeping !== (purpose === Purpose.wake) || await hasRequests(tx, owner))) return 409;
         await tx`UPDATE lobster_runtimes SET operation_id=${id},operation_kind=${purpose},
-          operation_until=clock_timestamp()+interval '45 seconds',starting=false WHERE owner=${owner}`;
+          operation_until=clock_timestamp()+interval '45 seconds',starting=false,queued_start=NULL WHERE owner=${owner}`;
         return { id, row };
       });
       if (result !== null || purpose !== Purpose.request) return result ?? 409;
@@ -85,6 +85,9 @@ export function coordinator(sql: postgres.Sql, limit: number) {
 
   async function reserveStart(lease: Lease) {
     const until = Date.now() + 120000;
+    await guarded(lease, async tx => {
+      await tx`UPDATE lobster_runtimes SET queued_start=clock_timestamp() WHERE owner=${lease.row.owner}`;
+    });
     do {
       const acquired = await guarded(lease, async tx => {
         // Serialize only the slot count and reservation, including across scheduler replicas.
@@ -92,6 +95,11 @@ export function coordinator(sql: postgres.Sql, limit: number) {
         const [row] = await tx`SELECT count(*) AS n FROM lobster_runtimes
           WHERE starting AND operation_until>clock_timestamp()`;
         if (Number(row.n) >= limit) return false;
+        // Interactive requests go first. Waiting for ten seconds promotes background work too.
+        const [first] = await tx`SELECT owner FROM lobster_runtimes WHERE queued_start IS NOT NULL
+          AND NOT starting AND operation_until>clock_timestamp()
+          ORDER BY (operation_kind=${Purpose.schedule} AND queued_start>now()-interval '10 seconds'),queued_start,owner LIMIT 1`;
+        if (first?.owner !== lease.row.owner) return false;
         await tx`UPDATE lobster_runtimes SET starting=true,waking=true,operation_kind=${Purpose.wake}
           WHERE owner=${lease.row.owner}`;
         return true;
@@ -102,8 +110,8 @@ export function coordinator(sql: postgres.Sql, limit: number) {
     throw new Error('Startup queue timeout');
   }
 
-  async function perform(owner: string, purpose: Purpose, work: (lease: Lease) => Promise<number>, authorize?: Authorize) {
-    const lease = await acquire(owner, purpose, authorize);
+  async function perform(owner: string, purpose: Purpose, work: (lease: Lease) => Promise<number>, authorize?: Authorize, claimed?: Lease) {
+    const lease = claimed ?? await acquire(owner, purpose, authorize);
     if (typeof lease === 'number') return lease;
     const renew = setInterval(() => {
       void sql`UPDATE lobster_runtimes SET operation_until=clock_timestamp()+interval '45 seconds'
@@ -116,7 +124,9 @@ export function coordinator(sql: postgres.Sql, limit: number) {
       return status;
     } finally {
       clearInterval(renew);
-      await sql`UPDATE lobster_runtimes SET operation_id=NULL,operation_kind=NULL,operation_until=NULL,starting=false,
+      await sql`UPDATE lobster_runtimes SET operation_id=NULL,operation_kind=NULL,operation_until=NULL,starting=false,queued_start=NULL,
+        faults=CASE WHEN ${completed} THEN 0 ELSE least(6,faults+1) END,
+        retry_at=CASE WHEN ${completed} THEN 0 ELSE ${Date.now()}::bigint + least(60000,2000*(1<<faults)) END,
         failed_operation=CASE WHEN ${completed} THEN failed_operation ELSE operation_id END
         WHERE owner=${owner} AND operation_id=${lease.id}`;
     }

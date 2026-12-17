@@ -1,5 +1,7 @@
 # LobsterAI 本地网页版
 
+要将同一套界面连接到服务器上的 DSH、文件、MCP 和定时任务，请按[服务端部署](../apps/web/README.md)或[企业多用户部署](../apps/web/MULTIUSER.md)构建。下面的 5180 启动方式仅供本机使用。
+
 这一版供一台电脑上的单个使用者使用。浏览器加载原版 React 界面，本机 Node.js 服务提供静态页面、文件与会话 API，通过 WebSocket 传递流式回复、审批和 Office 操作。Agent 使用项目锁定的 DeepSeek Harness（DSH）及 LobsterAI 的 Cowork 适配器。运行时无需打开 Electron、Docker 或登录官方账号。
 
 ## 在这台 Mac 上打开

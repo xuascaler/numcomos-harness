@@ -1,0 +1,47 @@
+:host {
+  --paper:var(--lobster-background,#fff); --rail:var(--lobster-surface-raised,#f6f7f9);
+  --chip:var(--lobster-surface-raised,#edf0f4); --ink:var(--lobster-foreground,#21262f);
+  --muted:var(--lobster-text-secondary,#626d7c); --line:var(--lobster-border,#dde2e9);
+  --accent:#c33e27; --tint:light-dark(#fff0ea,#432921); --hot:light-dark(#a93420,#ffac91);
+  --good:light-dark(#198362,#79dab7);
+  color:var(--ink); font:14px/1.5 system-ui,sans-serif;
+}
+:host(#enterprise-controls) { display:flex; flex:none; width:100%; position:relative; z-index:100; background:var(--paper) }
+:host(#enterprise-controls:not([data-connected])) { position:fixed; inset:0; height:100dvh }
+.server-controls { flex-direction:column; height:auto }
+.server-bar { min-height:44px; padding:4px 16px; border-bottom:1px solid var(--line) }
+.server-bar>strong { font-size:15px; margin:0 auto 0 0; gap:8px }
+.server-bar>strong img { width:26px }
+.server-bar>button { font-size:13px; padding:6px 9px }
+.server-bar .center { font-size:14px }
+.server-controls .dock { position:fixed; right:0; top:44px; bottom:0; z-index:10; width:min(480px,100vw); box-shadow:-14px 16px 32px #0001 }
+.server-controls .dock.wide { width:min(880px,100vw) }
+.server-controls .dock input[type=checkbox] { display:inline-block; width:auto; vertical-align:middle; margin-right:6px }
+.server-controls [role=alert] { padding:4px 14px }
+.server-slot { display:block; height:auto; text-align:left; position:relative }
+.server-slot .collaboration { width:100%; margin:0 0 4px }
+.server-slot .collaboration summary,.server-slot .collaboration button { color:var(--muted); font-size:13px; padding:4px 6px }
+.server-slot h1 { font-size:30px; margin:0; line-height:1.3; font-weight:500 }
+.server-slot .plugin-slot { width:100%; margin:4px 0 }
+.server-slot .plugin-slot[data-slot=welcome] { justify-content:center }
+.server-slot .plugin-slot[data-slot=sidebar] { flex-direction:column; align-items:stretch }
+.server-slot .extensions { display:block; width:100%; min-width:0; border:0; padding:0; margin:0 }
+.server-slot .extensions input:not([type=file]) { width:100%; background:var(--paper); border:1px solid var(--line); border-radius:9px; padding:10px 12px; color:inherit }
+.server-slot .extensions .tools { margin:12px 0; gap:8px }
+.server-slot .extensions > .tools button:last-child { margin-left:auto }
+.server-slot .extensions details button, .server-slot .extensions form button {
+  padding:7px 14px; background:var(--chip); border-radius:8px; margin-right:6px;
+}
+.server-slot .extensions details button:first-child, .server-slot .extensions form button:first-child {
+  background:var(--tint); color:var(--hot);
+}
+.server-slot .extensions .drop { padding:18px; border:1px dashed var(--line); border-radius:12px }
+.server-slot .extensions input[type=file] { max-width:100%; margin:8px }
+.server-slot .extensions summary { padding:4px }
+.server-slot .extensions small { color:var(--muted); overflow-wrap:anywhere }
+.server-slot .extensions form { display:grid; gap:10px }
+@media(max-width:600px) {
+  .server-bar { padding-inline:5px; gap:0 }
+  .server-bar>strong { font-size:0; gap:0 }
+  .server-bar>button { padding:6px; font-size:12px }
+}

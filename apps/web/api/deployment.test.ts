@@ -13,7 +13,8 @@ test('enterprise rollouts protect replicated services without scaling single-wri
     const generate = (args: string[], overrides: Record<string, string> = {}) =>
       execFileSync(process.execPath, ['deploy/platform.ts', ...args], {
         cwd: dir, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, IMAGE_PREFIX: 'registry.invalid/team',
-          IMAGE_TAG: 'test', WEB_REPLICAS: undefined, CONTROL_REPLICAS: undefined, SCHEDULER_REPLICAS: undefined, ...overrides },
+          IMAGE_TAG: 'test', WEB_MAX_REPLICAS: undefined, CONTROL_MAX_REPLICAS: undefined, SCHEDULER_MAX_REPLICAS: undefined,
+          WEB_REPLICAS: undefined, CONTROL_REPLICAS: undefined, SCHEDULER_REPLICAS: undefined, ...overrides },
       });
     generate(['init', 'alpha', 'beta']);
     const render = (env: Record<string, string>) => {
@@ -44,8 +45,44 @@ test('enterprise rollouts protect replicated services without scaling single-wri
       expect(worker.strategy).toEqual({ type: 'Recreate' });
       expect(worker.template.spec.volumes).toContainEqual({ name: 'history', persistentVolumeClaim: { claimName: name } });
     }
+    const elastic = render({ CONTROL_REPLICAS: '2', CONTROL_MAX_REPLICAS: '5', SCHEDULER_MAX_REPLICAS: '3' });
+    const autoscalers = elastic.filter(d => d.kind === 'HorizontalPodAutoscaler');
+    expect(autoscalers.map(d => d.metadata.name)).toEqual(['lobster-api','lobster-scheduler']);
+    expect(autoscalers[0].spec).toMatchObject({ minReplicas:2,maxReplicas:5,scaleTargetRef:{ name:'lobster-api' } });
+    expect(elastic.find(d => d.kind === 'Deployment' && d.metadata.name === 'lobster-api').spec.replicas).toBeUndefined();
+    expect(find('Deployment','lobster-u-alpha').template.spec.containers[0].env)
+      .toContainEqual({ name:'MODEL_CONTROL_URL', value:'http://lobster-api:8080' });
+    expect(() => render({ WEB_REPLICAS:'3',WEB_MAX_REPLICAS:'2' })).toThrow();
     for (const value of ['0', '2.5', '17']) expect(() => render({ CONTROL_REPLICAS: value })).toThrow();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 20000);
+
+test('the drill generator isolates credentials, pods, service routing and bounded load', () => {
+  const image = 'example.invalid/lobster-control:test';
+  const make = (options = {}) => execFileSync(process.execPath,['deploy/rehearsal.ts'],{
+    encoding:'utf8', stdio:'pipe', env:{...process.env,DRILL_IMAGE:image,DRILL_REQUESTS:'50',DRILL_CONCURRENCY:'4',
+      METRICS_TOKEN:'production-canary', DATABASE_URL:'postgres://production-canary',PLATFORM_USERS:'production-canary',...options},
+  });
+  const yaml = make();
+  expect(yaml).not.toContain('production-canary');
+  const docs = parseAllDocuments(yaml).map(doc=>doc.toJS());
+  const ns = docs[0].metadata.name;
+  expect(ns).toMatch(/^lobster-drill-[a-f0-9]{12}$/);
+  expect(make()).not.toContain(ns);
+  expect(docs.slice(1).every(d=>d.metadata.namespace === ns)).toBe(true);
+  expect(docs.every(d=>['Namespace','Secret','ConfigMap','Service','Deployment','Job'].includes(d.kind))).toBe(true);
+  const pods = docs.filter(d=>d.spec?.template).map(d=>d.spec.template.spec);
+  expect(pods).toHaveLength(4);
+  for (const pod of pods) {
+    expect(pod.automountServiceAccountToken).toBe(false);
+    expect(pod.containers[0].securityContext.allowPrivilegeEscalation).toBe(false);
+    expect(pod.volumes.every((v:object)=>'emptyDir' in v || 'configMap' in v)).toBe(true);
+  }
+  expect(docs.find(d=>d.kind==='Service' && d.metadata.name==='lobster-u-probe').spec.ports)
+    .toEqual([{port:8080,targetPort:8081}]);
+  expect(docs.find(d=>d.kind==='Job').spec).toMatchObject({backoffLimit:0,activeDeadlineSeconds:420});
+  expect(()=>make({DRILL_REQUESTS:'10001'})).toThrow();
+  expect(()=>make({DRILL_CONCURRENCY:'0'})).toThrow();
+});

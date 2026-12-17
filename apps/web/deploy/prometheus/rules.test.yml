@@ -1,0 +1,68 @@
+rule_files: [rules.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="lobster-control"}'
+        values: '1x15'
+      - series: 'lobster_alerts{job="lobster-control",kind="backlog"}'
+        values: '1x5 0x8'
+      - series: 'lobster_alerts{job="lobster-control",kind="budget"}'
+        values: '1x4 0x8'
+      - series: 'lobster_alerts{job="lobster-control",kind="exhausted"}'
+        values: '0x4 1x4 0x3'
+      - series: 'lobster_service_replicas{job="lobster-control",role="scheduler"}'
+        values: '2 0x5 1x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: LobsterBacklog
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LobsterBacklog
+        exp_alerts:
+          - exp_labels: {job: lobster-control, kind: backlog, severity: critical}
+            exp_annotations: {summary: "Scheduling delay or queue depth is above its threshold"}
+      - eval_time: 2m
+        alertname: LobsterBacklog
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LobsterBudgetWarning
+        exp_alerts:
+          - exp_labels: {job: lobster-control, kind: budget, severity: warning}
+            exp_annotations: {summary: "Model spending or token usage has crossed a warning threshold"}
+      - eval_time: 2m
+        alertname: LobsterBudgetExhausted
+        exp_alerts:
+          - exp_labels: {job: lobster-control, kind: exhausted, severity: critical}
+            exp_annotations: {summary: "A model budget is exhausted"}
+      - eval_time: 75s
+        alertname: LobsterSchedulerUnavailable
+        exp_alerts:
+          - exp_labels: {job: lobster-control, role: scheduler, severity: critical}
+            exp_annotations: {summary: "No scheduler is reporting a heartbeat"}
+      - eval_time: 2m
+        alertname: LobsterSchedulerUnavailable
+        exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: 'up{job="lobster-control"}'
+        values: '0x9 1x16'
+      - series: 'lobster_pending_notifications{job="lobster-control",kind="operations"}'
+        values: '2x21 0x4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LobsterScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {job: lobster-control, severity: critical}
+            exp_annotations: {summary: "Control service metrics are unavailable"}
+      - eval_time: 3m
+        alertname: LobsterScrapeUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LobsterNotificationPending
+        exp_alerts:
+          - exp_labels: {job: lobster-control, kind: operations, severity: warning}
+            exp_annotations: {summary: "Notification delivery has been pending for five minutes"}
+      - eval_time: 6m
+        alertname: LobsterNotificationPending
+        exp_alerts: []

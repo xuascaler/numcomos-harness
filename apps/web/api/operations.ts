@@ -5,9 +5,9 @@ import type postgres from 'postgres';
 import { Catalog, Ops } from '../contract';
 import { audit, type Directory, input, Invalid } from './center';
 import { configure, isConfiguration, provisionChanges, visibleState } from './configChanges';
+import type { Snapshot } from './monitoring';
 import { manageProvider } from './providers';
 import { type Authorize, lockRuntime, provisionLeases, type Purpose } from './runtimeLease';
-import { serviceHealth } from './serviceHealth';
 import type { Tenant } from './tenants';
 
 export async function provision(tx: postgres.TransactionSql) {
@@ -36,7 +36,7 @@ export async function provision(tx: postgres.TransactionSql) {
 type Apply = (user: Tenant, action: Purpose, authorize: Authorize, actor: string) => Promise<number>;
 export async function operations(sql: postgres.Sql, options: Directory, scalable: boolean, req: IncomingMessage,
   authorize: (tx: postgres.TransactionSql) => Promise<boolean>, actor: string, apply: Apply,
-  reply: (status: number, value?: object) => void) {
+  reply: (status: number, value?: object) => void, sample: (fresh: boolean) => Promise<Snapshot>, metricsEnabled: boolean) {
   if (req.method === 'GET') {
     const ids = options.users.map(u => u.id);
     const runtimes = await sql`SELECT r.owner,enabled,label,coalesce(enabled AND seen>now()-interval '2 minutes',false) AS online,
@@ -46,7 +46,8 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
       WHERE r.owner IN ${sql(ids)} ORDER BY r.owner`;
     const events = await sql`SELECT actor,action,target,at FROM lobster_audit ORDER BY id DESC LIMIT 100`;
     const providers = await sql`SELECT id,name,endpoint,models,revision FROM lobster_providers ORDER BY name,id`;
-    return reply(200, { services: await serviceHealth(sql, ids), providers, vault: !!options.settings?.vault, runtimes, scalable, audit: events, configurable: !!options.settings,
+    const { dispatch,services,alerts,at,pending,limits } = await sample(true);
+    return reply(200, { dispatch,services,monitor:{at,alerts,pending,limits,enabled:metricsEnabled}, providers, vault: !!options.settings?.vault, runtimes, scalable, audit: events, configurable: !!options.settings,
       endpoints: options.settings?.endpoints ?? [], webhook: !!options.webhook });
   }
   if (req.method !== 'POST') return reply(405);

@@ -3,11 +3,20 @@ import { useEffect, useState } from 'react';
 import { ChangeState, type Fleet, Ops, Route } from '../contract';
 import { PluginEvent } from '../uiPlugins';
 import { DeliveryStatus } from './DeliveryStatus';
+import { Monitor } from './Monitor';
 import { operationId } from './operationId';
 import { Providers } from './Providers';
+import { ResourceCenter } from './ResourceCenter';
 import { useVisibleRevision } from './visibility';
 
 const en = {
+  monitor: 'Operations alerts', governance: 'Data governance', archiveDays: 'Archive after (days)', usageDays: 'Keep detailed usage (days)',
+  summaries: 'Daily summaries', inactive: 'Disabled', waitingData: 'No sample yet',
+  storageHint: 'Latest sample per account, including sleeping workers. Sizes cover snapshot content only. Configure retention and workspace quotas in the worker environment.',
+  resources: 'Budgets and billing', modelBudget: 'Change budget policy', dispatch: 'Scheduler',
+  polling: 'Checking', queuedStarts: 'Awaiting start', startingCount: 'Starting', warm: 'Kept warm',
+  faults: 'Check failures', overdue: 'Past due', lag: 'Oldest delay (s)', snapshots: 'Snapshots / unique blobs',
+  archivedEvents: 'Packed events', snapshotSize: 'Stored / original', workspace: 'Workspace quota',
   services: 'Platform services', controls: 'Control replicas', schedulers: 'Scheduler replicas', requests: 'Active requests',
   changes: 'Pending changes', pendingAlerts: 'Queued UI alerts', heartbeat: 'Last scheduler heartbeat',
   noScheduler: 'No scheduler heartbeat in 35 seconds. Check scheduler pods and database connectivity.',
@@ -46,6 +55,13 @@ const en = {
   revoke: 'Revoke credentials', install: 'Install', remove: 'Uninstall', publish: 'Publish', retire: 'Withdraw',
 };
 const zh: typeof en = {
+  monitor: '运维告警', governance: '数据治理', archiveDays: '事件归档天数', usageDays: '用量明细保留天数', summaries: '日汇总记录',
+  inactive: '未启用', waitingData: '暂无采样',
+  storageHint: '展示各账号最近一次采样，包含已休眠的账号。存储量仅统计交付快照内容。归档周期和工作区配额在用户运行时环境中配置。',
+  resources: '预算与账单', modelBudget: '修改模型预算', dispatch: '调度概览',
+  polling: '检查中', queuedStarts: '等待启动', startingCount: '启动中', warm: '保温中', faults: '检查失败',
+  overdue: '到期未调度', lag: '最久延迟（秒）', snapshots: '快照数 / 去重后', archivedEvents: '已压缩事件',
+  snapshotSize: '存储量 / 原始量', workspace: '工作区配额',
   services: '平台服务', controls: '控制服务副本', schedulers: '调度服务副本', requests: '活跃请求',
   changes: '待处理配置', pendingAlerts: '待投递插件告警', heartbeat: '调度器最近心跳',
   noScheduler: '近 35 秒没有收到调度器心跳，请检查调度器 Pod 和数据库连接。',
@@ -84,9 +100,11 @@ const zh: typeof en = {
   revoke: '撤销凭据', install: '安装', remove: '卸载', publish: '发布', retire: '下架',
 };
 const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : en)[key];
-const Tab = { overview: 'overview', providers: 'providers', usage: 'usage', audit: 'audit' } as const;
+const Tab = { overview: 'overview', monitor: 'monitor', providers: 'providers', usage: 'usage', resources: 'resources', governance: 'governance', audit: 'audit' } as const;
+const accountName = (r: Runtime) => r.label && r.label !== r.owner ? r.label + ' · ' + r.owner : r.owner;
 const date = (n: number | string | null) => Number(n) ? new Date(Number(n)).toLocaleString() : '—';
-const bytes = (n: number | null) => n === null ? '—' : (n / 1048576).toFixed(0) + ' MiB';
+const bytes = (n: number | null) => n === null ? '—' :
+  n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KiB' : (n / 1048576).toFixed(1) + ' MiB';
 const high = (used: number | null, max: number | null) => !!max && !!used && used / max > 0.9;
 type Props = { request: (url: string, init?: RequestInit) => Promise<Response> };
 type Runtime = Fleet['runtimes'][number];
@@ -145,12 +163,36 @@ export function Operations({ request }: Props) {
   };
   return <fieldset className="ops" disabled={busy}>
     <div className="bar">
-      {Object.values(Tab).map(key => <button key={key} aria-current={tab === key} onClick={() => select(key)}>{t(key)}</button>)}
-      {tab !== Tab.providers && <input placeholder={t('find')} value={filter} onChange={e => search(e.target.value)} />}
+      {Object.values(Tab).map(key => <button key={key} aria-current={tab === key} onClick={() => select(key)}>{t(key)}
+        {key === Tab.monitor && !!data?.monitor?.alerts.length && <span className="alert-count">{data.monitor.alerts.length}</span>}</button>)}
+      {tab !== Tab.providers && tab !== Tab.monitor && <input placeholder={t('find')} value={filter} onChange={e => search(e.target.value)} />}
       <button onClick={() => { notify(''); refresh(n => n + 1); }}>{t('refresh')}</button>
     </div>
     <output>{message}</output>
     {data && tab === Tab.providers && <Providers data={data} request={request} refresh={() => refresh(n => n + 1)} />}
+    {data && tab === Tab.monitor && <Monitor sample={data.monitor} webhook={data.webhook} />}
+    {data && tab === Tab.resources && <ResourceCenter request={request} filter={filter} revision={revision} percent={data.monitor?.limits.budgetPercent} />}
+    {data && tab === Tab.governance && <section className="governance">
+      <p>{t('storageHint')}</p>
+      {rows.map(r => {
+        const h = r.metrics?.history, q = r.metrics?.workspace;
+        return <article key={r.owner}>
+          <b>{accountName(r)}</b>
+          <small> · {h ? date(h.at) : t('waitingData')} {r.sleeping && t('asleep')}</small>
+          {q && high(q.used,q.limit) && <em role="alert"> · {t('warning')}</em>}
+          {h && <div className="readings">
+            <span>{t('workspace')} · {q ? bytes(q.used) + ' / ' + bytes(q.limit) : '—'}
+              {q && <meter aria-label={t('workspace')} value={q.used} max={q.limit} high={q.limit * 0.9} optimum={0} />}</span>
+            <span>{t('snapshots')} · {h.snapshots} / {h.blobs}</span>
+            <span>{t('snapshotSize')} · {bytes(h.stored)} / {bytes(h.original)}</span>
+            <span>{t('archivedEvents')} · {h.archived}</span>
+            <span>{t('archiveDays')} · {h.archiveDays || t('inactive')}</span>
+            <span>{t('usageDays')} · {h.usageDays || t('inactive')}</span>
+            <span>{t('summaries')} · {h.summaries}</span>
+          </div>}
+        </article>;
+      })}
+    </section>}
     {data && tab === Tab.overview && <>
       {data.services && <section>
         <b>{t('services')}</b>
@@ -159,14 +201,21 @@ export function Operations({ request }: Props) {
         <small>{t('heartbeat')} · {data.services.schedulerSeen ? new Date(data.services.schedulerSeen).toLocaleString() : '—'}</small>
         {!data.services.schedulers && <em role="alert">{t('noScheduler')}</em>}
       </section>}
+      {data.dispatch && <section>
+        <b>{t('dispatch')}</b>
+        <div className="readings">{(['polling','queued','starting','warm','faults','overdue','lag'] as const).map(key =>
+          <span key={key}>{t(key === 'queued' ? 'queuedStarts' : key === 'starting' ? 'startingCount' : key)} · {
+            key === 'lag' ? Math.ceil(data.dispatch!.lag / 1000) : data.dispatch![key]}</span>)}</div>
+      </section>}
       <div className="cards">{Object.entries(cards).map(([key, value]) =>
         <div key={key}><small>{t(key as keyof typeof cards)}</small><div>{value}</div></div>)}</div>
       <small>{t('hint')} {data.webhook && t('webhook')}</small>
       {rows.map(r => {
         const m = r.metrics;
-        const warning = m && (high(m.memory, m.memoryLimit) || high(m.storage, m.capacity) || high(m.cpu, m.cpuLimit));
+        const warning = m && (high(m.memory, m.memoryLimit) || high(m.storage, m.capacity) || high(m.cpu, m.cpuLimit) ||
+          (m.workspace && high(m.workspace.used, m.workspace.limit)));
         return <details key={r.owner}>
-          <summary>{r.label || r.owner} · {r.owner} · {t(!r.enabled ? 'off' : r.waking ? 'waking' : r.sleeping ? 'asleep' : stale(r) ? 'stale' : 'health')}
+          <summary>{accountName(r)} · {t(!r.enabled ? 'off' : r.waking ? 'waking' : r.sleeping ? 'asleep' : stale(r) ? 'stale' : 'health')}
             {r.paused && ' · ' + t('paused')} {m?.model}
             {r.change && <em> · {t(r.change.state === ChangeState.applying ? 'applying' : 'review')}</em>}
             {!!m?.missing && <em> · {t('missing')} {m.missing}</em>}
@@ -231,6 +280,12 @@ export function Operations({ request }: Props) {
               <span>CPU {m.cpu?.toFixed(2) ?? '—'} / {m.cpuLimit ?? '—'}</span>
               <span>{t('memory')} {bytes(m.memory)} / {bytes(m.memoryLimit)}</span>
               <span>{t('disk')} {bytes(m.storage)} / {bytes(m.capacity)}</span>
+              {m.workspace && <span>{t('workspace')} {bytes(m.workspace.used)} / {bytes(m.workspace.limit)}</span>}
+              {m.history && <>
+                <span>{t('snapshots')} {m.history.snapshots} / {m.history.blobs}</span>
+                <span>{t('snapshotSize')} {bytes(m.history.stored)} / {bytes(m.history.original)}</span>
+                <span>{t('archivedEvents')} {m.history.archived}</span>
+              </>}
               {m.queue && <span>{t('queue')} {m.queue.active}/{m.queue.limit} · {t('queued')} {m.queue.queued}</span>}
               <span>MCP {m.mcp} · {t('scheduled')} {m.tasks} · {t('running')} {m.running}</span>
             </div>

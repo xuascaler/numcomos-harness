@@ -4,6 +4,7 @@ import { type Approval, Decision, Progress, Route, type RunEvent, Specialist, St
 import { sampleTime, useVisibleRevision } from './visibility';
 
 const en = {
+  queued: 'Queued', interrupted: 'Interrupted',
   sleeping: 'Runtime asleep · Last sample', team: 'Team', analyst: 'Analyst', planner: 'Planner', reviewer: 'Reviewer',
   help: 'Each selected agent uses a separate read-only model session. Additional usage is billed.',
   allow: 'Allow once', deny: 'Deny', cancelled: 'Cancelled', timeout: 'Expired', pending: 'Waiting for approval',
@@ -11,6 +12,7 @@ const en = {
   task: 'Scheduled task', chat: 'Chat', expires: 'Expires', running: 'Working', done: 'Completed', failed: 'Unavailable',
 };
 const zh: typeof en = {
+  queued: '排队中', interrupted: '已中断',
   sleeping: '运行环境已休眠 · 上次采样', team: '多 Agent 协作', analyst: '分析', planner: '规划', reviewer: '复核',
   help: '每个选中的角色会使用一个独立的只读模型会话，产生额外用量。',
   allow: '仅允许一次', deny: '拒绝', cancelled: '已取消', timeout: '已过期', pending: '等待审批',
@@ -21,6 +23,21 @@ const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : 
 type Request = (url: string, init?: RequestInit) => Promise<Response>;
 type Status = typeof State.running | typeof State.done | typeof State.failed | typeof State.cancelled;
 export type Note = { role: Specialist; status: Status; text?: string };
+export function TeamProgress({ team, events, active }: { team: Specialist[]; events: RunEvent[]; active: boolean }) {
+  const latest = new Map<Specialist, Note>();
+  for (const event of events) {
+    if (event.kind !== Progress.specialist) continue;
+    const note: Note = JSON.parse(event.text);
+    latest.set(note.role, note);
+  }
+  return <div className="team-progress">{team.map(role => {
+    const status = latest.get(role)?.status;
+    return <span key={role} data-state={status}>{t(role)} · {
+      !active && (!status || status === State.running) ? t('interrupted') : t(status ?? 'queued')
+    }</span>;
+  })}</div>;
+}
+
 export function CollaborationEvent({ event }: { event: RunEvent }) {
   if (event.kind === Progress.approval) {
     const { tool, decision, approvalId }: { tool: string; decision: Decision; approvalId?: string } = JSON.parse(event.text);

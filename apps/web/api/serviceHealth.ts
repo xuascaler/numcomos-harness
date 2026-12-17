@@ -21,6 +21,8 @@ export function instanceHealth(sql: postgres.Sql) {
       if (Date.now() >= cleanup) {
         cleanup = Date.now() + 3600000;
         await sql`DELETE FROM lobster_service_heartbeats WHERE seen<now()-interval '1 day'`;
+        await sql`DELETE FROM lobster_requests WHERE expires<=now()`;
+        await sql`DELETE FROM lobster_model_calls WHERE expires<now()-interval '1 day'`;
         await prunePluginAlerts(sql);
       }
     },
@@ -30,7 +32,7 @@ export function instanceHealth(sql: postgres.Sql) {
   };
 }
 
-export async function serviceHealth(sql: postgres.Sql, owners: string[]): Promise<ServiceHealth> {
+export async function serviceHealth(sql: postgres.Sql | postgres.TransactionSql, owners: string[]): Promise<ServiceHealth> {
   const [health] = await sql<ServiceHealth[]>`SELECT
     count(*) FILTER (WHERE role=${ServiceRole.control} AND seen>now()-interval '35 seconds')::int AS controls,
     count(*) FILTER (WHERE role=${ServiceRole.scheduler} AND seen>now()-interval '35 seconds')::int AS schedulers,

@@ -92,7 +92,7 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
 
   async function* run(sessionId: string, prompt: string, signal: AbortSignal,
     requestId: string, dispatch: () => void, accepted: () => void, observe: ToolObserver, context = instructions, selected = model,
-    meter?: (input: number, output: number) => void, authorize?: Authorize, readOnly = false, options?: { steering?: Steering; preview?: boolean }) {
+    meter?: (input: number, output: number) => void, authorize?: Authorize, readOnly = false, options?: { steering?: Steering; preview?: boolean; toolFinished?: () => void }) {
     const client = host.getClient();
     const controller = new AbortController();
     const steering = dshSteering(client, sessionId, requestId, signal, options?.steering);
@@ -142,6 +142,7 @@ export async function startAgent(dir: string, runtimeDir: string, endpoint: stri
         }
         if (frame.type === Event.event && frame.event?.type === Event.result && frame.event.data) {
           external.receive(frame.event.data);
+          options?.toolFinished?.();
         }
         const chunk = frame.frame?.chunk;
         if (frame.type === Event.stream && chunk?.type === Event.delta) {

@@ -1,9 +1,11 @@
+import { Observe } from '../../../apps/web/contract';
 import type {
   ScheduledTask, ScheduledTaskRunEvent, ScheduledTaskRunWithName, ScheduledTaskStatusEvent,
 } from '../../scheduledTask/types';
 import { ALL_TASKS_HEADER, TaskError, TaskRoute } from '../../web/tasks/constants';
 import { apiJson, getAgentId, postJson } from './api';
 import { getScheduledSession } from './coworkBridge';
+import { enterprise } from './enterpriseHost';
 import { errorMessage, t } from './files';
 import { channelOptions } from './im';
 
@@ -44,8 +46,9 @@ function present(task: ScheduledTask): ScheduledTask {
   };
 }
 
-async function load(id = getAgentId()) {
-  const { tasks } = await taskRequest<TaskList>(TaskRoute.List, {}, id);
+async function load(id = getAgentId(), poll = false) {
+  const { tasks } = await taskRequest<TaskList>(TaskRoute.List,
+    poll && enterprise ? { headers: { [Observe.request]: Observe.enabled } } : {}, id);
   return id === getAgentId() ? tasks.map(present) : [];
 }
 
@@ -54,7 +57,7 @@ async function refresh() {
   checking = true;
   try {
     const id = getAgentId();
-    const tasks = await load(id);
+    const tasks = await load(id, true);
     if (id !== getAgentId()) return;
     const next = new Map(tasks.map(task => [task.id, JSON.stringify(task)]));
     const switched = owner !== id;
@@ -130,6 +133,7 @@ export const scheduledTasks: Window['electron']['scheduledTasks'] = {
     return getScheduledSession(row.sessionId, ref.runId || '', row.agentId || agentId);
   },
   ...channelOptions,
+  listChannels: () => enterprise ? Promise.resolve({ success: true, channels: [] }) : channelOptions.listChannels(),
   resendWeixinReport: (taskId, runId) => taskRequest(TaskRoute.ResendWeixinReport, postJson({ taskId, runId })),
   onStatusUpdate: cb => subscribe(statusListeners, cb),
   onRunUpdate: cb => subscribe(runListeners, cb),

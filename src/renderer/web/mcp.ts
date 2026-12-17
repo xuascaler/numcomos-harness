@@ -14,6 +14,7 @@ let watch: ReturnType<typeof setInterval> | undefined;
 function notify() {
   for (const callback of changed) callback();
 }
+export { notify as notifyMcpChanged };
 
 function message(error: unknown) {
   if (error instanceof Error) {

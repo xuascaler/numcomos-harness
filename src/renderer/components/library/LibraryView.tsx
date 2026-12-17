@@ -56,6 +56,7 @@ import {
   reconcilePublishingSubscriptionRecovery,
 } from '../../services/publishingSubscriptionRecovery';
 import type { RootState } from '../../store';
+import { EnterpriseLibraryActions } from '../../web/EnterpriseLibraryActions';
 import {
   ArtifactPreviewActionSource,
   ArtifactPublishEntryPoint,
@@ -1797,6 +1798,7 @@ const LibraryViewContent: React.FC<LibraryViewProps> = ({
               grouped
             />
             <LibraryToolbarLoadingStatus presentation={loadingFeedback} />
+            <EnterpriseLibraryActions refresh={handleRefresh} />
             <div className="ml-auto flex min-w-0 flex-[1_1_240px] items-center justify-end gap-2">
               <div className="relative min-w-[96px] max-w-56 flex-1">
                 <div className="pointer-events-none absolute left-3 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center">

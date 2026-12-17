@@ -7,6 +7,8 @@ import { browserPreferences } from './advancedNotifications';
 import { agents } from './agents';
 import { cowork, dshHost, modelSession } from './coworkBridge';
 import { decisionModel } from './decision';
+import { serverHistory } from './enterpriseHistory';
+import { enterprise as server } from './enterpriseHost';
 import { im, imInstallers } from './im';
 import { kits } from './kits';
 import { mcp } from './mcp';
@@ -64,7 +66,7 @@ export async function installBrowserBridge() {
     autoLaunch: disabled, ...browserPreferences(),
     openaiCodexOAuth: inactiveLogin, xaiOAuth: inactiveLogin,
     remote: { onChanged: unsubscribe },
-    cowork,
+    cowork: server ? { ...cowork, ...serverHistory(server) } : cowork,
     enterprise: { getConfig: async () => ({ success: true, config: enterprise }) },
     enterpriseAccount: { onContextInvalidated: unsubscribe },
     auth: {

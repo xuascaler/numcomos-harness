@@ -10,7 +10,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 
-import { Action, Decision, Extension, ExtensionAction, GuidanceState, Office, Progress, Role, Route, Specialist, State } from '../contract';
+import { Action, Decision, EditorAction, Extension, ExtensionAction, GuidanceState, Office, onceSchedule, Progress, Role, Route, Specialist, State } from '../contract';
 import { Palette, PluginAction, revisionKey } from '../uiPlugins';
 import { type Agent, TurnCancelled } from './agent';
 import { extensions } from './extensions';
@@ -322,6 +322,68 @@ test('Office templates round-trip with revision checks and package validation', 
   }
 });
 
+test('native editor handles all formats, isolates checkpoints and detects an outdated save', async () => {
+  await withAgent();
+  const tab = '01234567-1234-4000-8000-000000000001';
+  for (const kind of Object.values(Office)) {
+    const name = 'sample.' + kind;
+    const edit = async (action: string, data = Buffer.alloc(0), baseVersion = '', scope = tab) => {
+      const params = new URLSearchParams({ name, action, tab: scope, baseVersion, revision: '1' });
+      const res = await fetch(base + Route.editor + '?' + params, { headers, method: 'POST', body: new Uint8Array(data) });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    expect(await edit(EditorAction.create)).toMatchObject({ success: true, value: { filePath: name } });
+    const { value: file } = await edit(EditorAction.open);
+    expect(file.readOnly).toEqual([]);
+    const bytes = Buffer.from(file.bytes, 'base64');
+    expect((await edit(EditorAction.checkpoint, bytes, file.version)).success).toBe(true);
+    expect((await edit(EditorAction.open)).value.recovery.bytes).toBe(file.bytes);
+    expect((await edit(EditorAction.open, undefined, '', tab.slice(0,-1) + '2')).value.recovery).toBeUndefined();
+    expect(await edit(EditorAction.save, bytes, 'stale')).toMatchObject({ success: false });
+    expect((await edit(EditorAction.save, bytes, file.version)).value.version).toBe(file.version);
+    expect((await edit(EditorAction.open)).value.recovery).toBeUndefined();
+  }
+});
+
+test('native inventory includes subdirectories and renaming cannot escape or overwrite files', async () => {
+  await withAgent();
+  await post({}, Route.folder + '?name=plans');
+  await post({ name: 'plans/one.md', content: 'sample' }, Route.files);
+  await post({ name: 'plans/two.md', content: 'original' }, Route.files);
+  const rename = (name: string) => post({ filePath: 'plans/one.md', name }, Route.rename);
+  expect((await rename('../escape.md')).ok).toBe(false);
+  expect((await rename('two.md')).status).toBe(409);
+  expect((await rename('three.md')).ok).toBe(true);
+  expect(await get(Route.folder + '?recursive=1')).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'plans/three.md', modifiedAt: expect.any(Number) }),
+  ]));
+  expect((await get(Route.files + '?name=plans/two.md')).content).toBe('original');
+});
+
+test('native task edits preserve policy, disabled jobs stay idle and one-off jobs only run once', async () => {
+  const mock = await withAgent();
+  const input = { name: 'Report', prompt: 'test', zone: 'UTC', schedule: onceSchedule, at: Date.now() + 120000 };
+  const { id } = await (await post({ ...input, readOnly: true, limits: { seconds: 45 } }, Route.tasks)).json();
+  expect(id).toBeTruthy();
+  expect((await post({ ...input, id, name: 'Revised' }, Route.tasks)).ok).toBe(true);
+  await post({ id, enabled: false }, Route.tasks);
+  const [task] = await get(Route.tasks);
+  expect(task).toMatchObject({ enabled: 0, readOnly: 1, name: 'Revised' });
+  expect(JSON.parse(task.limits).seconds).toBe(45);
+  const db = new DatabaseSync(config.database);
+  try {
+    expect((await post({ id, enabled: true }, Route.tasks)).ok).toBe(true);
+    db.prepare('UPDATE tasks SET due=? WHERE id=?').run(Date.now() - 50, id);
+    mock.finish();
+    await expect.poll(() => mock.calls(), { timeout: 4500 }).toBe(1);
+    expect((await get(Route.tasks))[0].enabled).toBe(0);
+    const page = await get(Route.taskHistory + '?taskId=' + id);
+    expect(page.count).toBe(1);
+    expect(page.rows[0].name).toBe('Revised');
+  } finally { mock.finish(); db.close(); }
+});
+
 test('workbench detects concurrent edits and duplicate creation without losing server changes', async () => {
   await withAgent();
   const name = 'report.md';
@@ -433,6 +495,7 @@ test('disconnect leaves the agent running and the same key replays without redis
     await response.body?.cancel();
     const path = Route.runs + '/' + id + '/' + Action.events;
     const initial = await get(path);
+    expect(response.headers.get('x-lobster-session')).toBe(initial.session);
     expect(initial.status).toBe(State.running);
     expect((await get(Route.agent)).active).toBe(1);
     const reconnect = await mock.start();
@@ -513,6 +576,35 @@ test('commits complete turns across restarts and deletes history', async () => {
   expect(await get(path)).toHaveLength(4);
   expect((await fetch(base + path, { method: 'DELETE', headers })).status).toBe(204);
   expect((await get(Route.sessions)).items).toEqual([]);
+});
+
+test('the single-user login can identify its mode without disclosing runtime information', async () => {
+  const status = await fetch(base + Route.auth);
+  expect(status.status).toBe(200);
+  expect(await status.json()).toEqual({ managed: false });
+  expect((await fetch(base + Route.agent)).status).toBe(401);
+});
+
+test('renderer session identity, search, rename and pin survive restart without changing turns', async () => {
+  const result = await post({ prompt: 'Web question' });
+  const id = result.headers.get('x-lobster-session');
+  expect(id).toBeTruthy();
+  expect(await result.text()).toContain(JSON.stringify({ id }));
+  const path = Route.sessions + '/' + id;
+  expect((await post({ title: 'Renamed' }, path)).status).toBe(200);
+  expect((await post({ pinned: true }, path)).status).toBe(200);
+  expect((await post({ pinned: 'yes' }, path)).status).toBe(400);
+  await close(api);
+  base = await listen(api = createBackend(config));
+  expect((await get(Route.sessions + '?renderer=1')).items[0]).toMatchObject({
+    title: 'Renamed', pinOrder: expect.any(Number), updatedAt: expect.any(Number),
+  });
+  expect((await get(path + '?renderer=1')).messages[0].content).toBe('Web question');
+  expect((await get(Route.sessions + '?matches=1&q=你好')).matches[0]).toMatchObject({
+    sessionId: id, messageId: id + '-1', messageType: Role.assistant, snippet: '你好',
+  });
+  expect((await fetch(base + path, { method: 'DELETE', headers })).status).toBe(204);
+  expect((await post({ pinned: false }, path)).status).toBe(404);
 });
 
 test('does not commit partial responses', async () => {

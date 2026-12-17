@@ -1,0 +1,28 @@
+/* Leave one viewport for the server controls and the original renderer together. */
+body:has(#enterprise-controls) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+#enterprise-controls + #root {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+#enterprise-controls + #root .h-screen { height: 100% }
+@media (min-width: 1270px) {
+  #enterprise-controls[data-panel] + #root { margin-right: 480px }
+}
+html[data-server-palette=teal] #root { --lobster-action: #087868; --lobster-primary: #087868 }
+html[data-server-palette=blue] #root { --lobster-action: #285bc5; --lobster-primary: #285bc5 }
+html[data-server-palette=plum] #root { --lobster-action: #824392; --lobster-primary: #824392 }
+html[data-server-density=compact] [data-skin-sidebar] button { padding-block: 4px }
+html[data-server-width=wide] [data-skin-cowork] .max-w-\[760px\] { max-width: 1040px }
+html[data-server-welcome=true] [data-skin-home-copy] > h2 { display: none }
+@media (max-width: 760px) {
+  #root [data-skin-sidebar] { position: absolute; z-index: 60; height: 100%; background: var(--lobster-sidebar-bg) }
+  #root [data-skin-cowork] [data-popover-boundary] { min-width: 0 !important }
+  #root [data-skin-cowork-frame] { min-width: 0 !important }
+}

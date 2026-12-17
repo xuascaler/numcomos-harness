@@ -4,11 +4,12 @@ import { createPortal } from 'react-dom';
 
 import { i18nService } from '../services/i18n';
 import { MainView } from '../types/navigation';
+import { enterprise } from '../web/enterpriseHost';
 import SidebarKitsIcon from './icons/SidebarKitsIcon';
 import SidebarMcpIcon from './icons/SidebarMcpIcon';
 import SkillIcon from './icons/SkillIcon';
 
-const menuItems = [
+const allItems = [
   { view: MainView.Kits, label: 'kits', Icon: SidebarKitsIcon },
   { view: MainView.Skills, label: 'skills', Icon: SkillIcon },
   { view: MainView.Connectors, label: 'connectors', Icon: SidebarMcpIcon },
@@ -21,7 +22,7 @@ const menuItemClassName =
   'flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[length:var(--lobster-text-sidebarCompact)] text-foreground transition-colors duration-150 hover:bg-surface-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40';
 const selectedMenuItemClassName = `${menuItemClassName} bg-surface-raised font-medium`;
 
-type CapabilityView = typeof menuItems[number]['view'];
+type CapabilityView = typeof allItems[number]['view'];
 
 interface SidebarCapabilitiesMenuProps {
   activeView: MainView;
@@ -50,6 +51,7 @@ const SidebarCapabilitiesMenu: React.FC<SidebarCapabilitiesMenuProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const menuId = useId();
+  const menuItems = enterprise ? allItems.slice(1) : allItems;
   const selectedIndex = menuItems.findIndex(item => item.view === activeView);
   const isActive = selectedIndex !== -1;
 
@@ -139,7 +141,7 @@ const SidebarCapabilitiesMenu: React.FC<SidebarCapabilitiesMenuProps> = ({
   };
 
   const openKitsMenu = () => {
-    onSelect(MainView.Kits);
+    onSelect(menuItems[0].view);
     setIsOpen(true);
     itemRefs.current[0]?.focus();
   };
@@ -153,7 +155,7 @@ const SidebarCapabilitiesMenu: React.FC<SidebarCapabilitiesMenuProps> = ({
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
         aria-current={isActive ? 'page' : undefined}
-        title={i18nService.t('skillsAndConnectors')}
+        title={i18nService.t(enterprise ? 'webServerExtensions' : 'skillsAndConnectors')}
         className={isActive || isOpen ? activeClassName : className}
         onClick={openKitsMenu}
         onKeyDown={(event) => {
@@ -166,7 +168,7 @@ const SidebarCapabilitiesMenu: React.FC<SidebarCapabilitiesMenuProps> = ({
         }}
       >
         <SidebarKitsIcon className={isActive || isOpen ? (activeIconClassName ?? iconClassName) : iconClassName} />
-        <span className="min-w-0 flex-1 truncate">{i18nService.t('skillsAndConnectors')}</span>
+        <span className="min-w-0 flex-1 truncate">{i18nService.t(enterprise ? 'webServerExtensions' : 'skillsAndConnectors')}</span>
         <ChevronRightIcon
           aria-hidden="true"
           className={`h-3.5 w-3.5 shrink-0 text-secondary transition-all duration-150 ${

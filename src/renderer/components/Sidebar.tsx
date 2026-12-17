@@ -4,6 +4,7 @@ import { ENABLE_EXPERT_PLAZA_UI, ENABLE_MOBILE_REMOTE_AND_CLOUD_SYNC } from '@sh
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 
+import { Slot } from '../../../apps/web/uiPlugins';
 import { ShortcutAction } from '../config';
 import { agentService } from '../services/agent';
 import { coworkService } from '../services/cowork';
@@ -28,6 +29,8 @@ import {
 import type { CoworkSessionSummary } from '../types/cowork';
 import { MainView } from '../types/navigation';
 import { getAgentDisplayNameById } from '../utils/agentDisplay';
+import { enterprise } from '../web/enterpriseHost';
+import { EnterpriseSlot } from '../web/EnterpriseSlot';
 import { getAccountConnectionState } from './accountConnectionState';
 import {
   type AgentSidebarBatchItem,
@@ -919,7 +922,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               </span>
             )}
           </button>
-          <button
+          {enterprise?.agent !== false && <button
             type="button"
             onClick={() => {
               reportSidebarAction('open_scheduled_tasks', { activeView, isCollapsed });
@@ -933,8 +936,8 @@ const Sidebar: React.FC<SidebarProps> = ({
               className={activeView === MainView.ScheduledTasks ? activeSidebarNavIconClassName : sidebarNavIconClassName}
             />
             <span className="min-w-0 truncate">{i18nService.t('scheduledTasks')}</span>
-          </button>
-          {ENABLE_EXPERT_PLAZA_UI && (
+          </button>}
+          {!enterprise && ENABLE_EXPERT_PLAZA_UI && (
             <button
               type="button"
               onClick={() => {
@@ -957,7 +960,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               )}
             </button>
           )}
-          <SidebarCapabilitiesMenu
+          {enterprise?.agent !== false && <SidebarCapabilitiesMenu
             activeView={activeView}
             isCollapsed={isCollapsed}
             className={sidebarNavItemClassName}
@@ -975,8 +978,8 @@ const Sidebar: React.FC<SidebarProps> = ({
               setIsSearchOpen(false);
               destination.navigate();
             }}
-          />
-          <button
+          />}
+          {enterprise?.agent !== false && <button
             type="button"
             onClick={() => {
               reportSidebarAction('open_library', { activeView, isCollapsed });
@@ -990,8 +993,9 @@ const Sidebar: React.FC<SidebarProps> = ({
               className={activeView === MainView.Library ? activeSidebarNavIconClassName : sidebarNavIconClassName}
             />
             <span className="min-w-0 truncate">{i18nService.t('librarySidebarTitle')}</span>
-          </button>
-          {isLocalWeb() && (
+          </button>}
+          <EnterpriseSlot name={Slot.sidebar} />
+          {!enterprise && isLocalWeb() && (
             <button
               type="button"
               title={i18nService.t('dshPluginsEmbeddedOpenFullView')}

@@ -72,8 +72,9 @@ test('each scheduled run needs its own verified output even if the model answere
     expect(calls).toBe(5);
     const metrics = sampler(db, '.')('model', [], 0);
     expect(metrics).toMatchObject({ delivered: 1, missing: 3, denied: 4, timeouts: 1 });
+    metrics.workspace = { used: 95, limit: 100 };
     expect(conditions({ metrics, enabled: true, sleeping: false, owner: 'demo', checked: String(Date.now()) },
-      Date.now())).toEqual(expect.arrayContaining([Alert.missing, Alert.denied, Alert.timeouts]));
+      Date.now())).toEqual(expect.arrayContaining([Alert.missing, Alert.denied, Alert.timeouts, Alert.workspace]));
   } finally { db.close(); vi.unstubAllEnvs(); vi.useRealTimers(); }
 });
 

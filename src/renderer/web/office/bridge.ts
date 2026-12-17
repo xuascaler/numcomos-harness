@@ -13,6 +13,7 @@ import { officeFormatForPath } from '@/services/office/officeFormats';
 
 import { OFFICE_HEARTBEAT_MS } from '../../../web/office/constants';
 import { agentCwd, getAgentId, getCurrentSession } from '../api';
+import { enterprise } from '../enterpriseHost';
 import { relativePath, virtualPath } from '../files';
 import { connectOfficeEditors } from './online';
 import { officeHttp } from './transport';
@@ -108,7 +109,9 @@ export function createOfficeBridge(): OfficeBridges {
     [OfficeEditorId.Sheet]: fileBridge<SheetPackageInfo>(OfficeEditorId.Sheet),
     [OfficeEditorId.Slides]: fileBridge<SlidesPackageInfo>(OfficeEditorId.Slides),
   };
-  if (typeof BroadcastChannel !== 'undefined') changes = new BroadcastChannel('lobster-office-files');
+  if (typeof BroadcastChannel !== 'undefined') changes = new BroadcastChannel(
+    enterprise ? 'lobster-office-files:' + enterprise.scope : 'lobster-office-files');
+  if (enterprise) return office;
   if (typeof window.WebSocket === 'function') registerEditors ??= connectOfficeEditors(sessions);
   window.setInterval(() => {
     for (const id of sessions.keys()) void officeHttp.keepAlive(id);

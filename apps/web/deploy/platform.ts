@@ -67,7 +67,7 @@ function compose() {
         const name = service(id);
         return [name, {
           build: build(targets.api), restart: 'unless-stopped', stop_grace_period: '200s',
-          env_file: ['./private/' + name + '.env'], environment: { RUNTIME_OWNER: id },
+          env_file: ['./private/' + name + '.env'], environment: { RUNTIME_OWNER: id, MODEL_CONTROL_URL: 'http://lobster-api:8080' },
           volumes: [name + ':/data'], read_only: true, tmpfs: ['/tmp'],
         }];
       })),
@@ -113,11 +113,22 @@ function cluster() {
       maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
       labelSelector: spec.selector,
     }];
+    const maximum = process.env[key.replace('_REPLICAS', '_MAX_REPLICAS')];
+    if (maximum !== undefined) {
+      const maxReplicas = replicas(key.replace('_REPLICAS', '_MAX_REPLICAS'));
+      if (maxReplicas < spec.replicas) throw new Error('Maximum replicas below minimum');
+      docs.push({ apiVersion: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler', metadata: { name }, spec: {
+        scaleTargetRef: { apiVersion: 'apps/v1', kind: 'Deployment', name }, minReplicas: spec.replicas, maxReplicas,
+        metrics: [{ type: 'Resource', resource: { name: 'cpu', target: { type: 'Utilization', averageUtilization: 70 } } }],
+        behavior: { scaleDown: { stabilizationWindowSeconds: 300 } },
+      } });
+    }
     docs.push(deployment);
     if (spec.replicas > 1) {
       docs.push({ apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: { name },
         spec: { maxUnavailable: 1, selector: spec.selector } });
     }
+    if (maximum !== undefined) delete spec.replicas;
     return pod;
   }
 
@@ -175,7 +186,7 @@ function cluster() {
       docs.push({ apiVersion: 'v1', kind: 'Secret', metadata: { name: override }, type: 'Opaque' });
       worker.envFrom.push({ secretRef: { name: override } });
     }
-    worker.env = [{ name: 'RUNTIME_OWNER', value: id }];
+    worker.env = [{ name: 'RUNTIME_OWNER', value: id }, { name: 'MODEL_CONTROL_URL', value: 'http://lobster-api:8080' }];
     docs.push(template('PersistentVolumeClaim', name, 'lobster-history'), template('Service', name), deployment,
       { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name },
         spec: { podSelector: { matchLabels: { app: name } }, policyTypes: ['Ingress'],

@@ -42,6 +42,7 @@
     "web:runtime": "node scripts/prepare-web-dsh.cjs",
     "web:build": "npm run web:ui && npm run web:agent",
     "web:ui": "cross-env NODE_OPTIONS=--max-old-space-size=6144 vite build --config vite.web.config.ts",
+    "web:enterprise": "npm run web:ui -- --mode enterprise",
     "web:agent": "esbuild src/web/server.ts --platform=node --target=node24 --bundle --format=cjs --outfile=dist-web/agent.cjs --external:bufferutil --external:utf-8-validate --external:better-sqlite3 --external:electron --external:@larksuiteoapi/node-sdk --external:playwright-core --external:@napi-rs/canvas",
     "web:start": "npm run web:runtime && node scripts/run-local-web.cjs",
     "dev": "npm run build:previews && vite",

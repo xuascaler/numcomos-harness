@@ -13,7 +13,7 @@ umask 077
 cd /backup
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 file="platform-$stamp.dump"
-pg_dump --format=custom --no-owner --no-acl --exclude-table-data=lobster_sessions --exclude-table-data=lobster_flows --exclude-table-data=lobster_requests --file="$file.part" "$DATABASE_URL"
+pg_dump --format=custom --no-owner --no-acl --exclude-table-data=lobster_sessions --exclude-table-data=lobster_flows --exclude-table-data=lobster_requests --exclude-table-data=lobster_service_heartbeats --exclude-table-data=lobster_model_calls --exclude-table-data=lobster_ops_alerts --file="$file.part" "$DATABASE_URL"
 pg_restore --list "$file.part" >/dev/null
 mv "$file.part" "$file"
 sha256sum "$file" >"$file.sha256.part"
@@ -25,9 +25,26 @@ cd /backup
 sha256sum -c "$FILE.sha256"
 test "$(psql -XAt -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")" = 0
 pg_restore --exit-on-error --single-transaction --no-owner --no-acl --dbname="$DATABASE_URL" "$FILE"
-psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "UPDATE lobster_runtimes r SET paused=true, checked=0, metrics=NULL, next_due=NULL,
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" <<'SQL'
+BEGIN;
+UPDATE lobster_runtimes r SET paused=true, checked=0, metrics=NULL, next_due=NULL,
   sleeping=(to_jsonb(r)->>'change_id' IS NOT NULL),
-  generation=CASE WHEN to_jsonb(r)->>'change_id' IS NOT NULL THEN generation END; DELETE FROM lobster_sessions; DELETE FROM lobster_flows; DELETE FROM lobster_requests;"`;
+  generation=CASE WHEN to_jsonb(r)->>'change_id' IS NOT NULL THEN generation END;
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='lobster_runtimes'::regclass AND attname='operation_id') THEN
+    UPDATE lobster_runtimes SET operation_id=NULL,operation_kind=NULL,operation_until=NULL,failed_operation=NULL,
+      starting=false,waking=false;
+  END IF;
+  IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='lobster_runtimes'::regclass AND attname='prewarm_at') THEN
+    UPDATE lobster_runtimes SET queued_start=NULL,warm_until=0,prewarm_at=0,hits=0,window_start=0,retry_at=0,faults=0;
+  END IF;
+END $$;
+DELETE FROM lobster_sessions;
+DELETE FROM lobster_flows;
+DELETE FROM lobster_requests;
+COMMIT;
+SQL`;
 
 const volume = 'lobster-dumps';
 function job(recovery: boolean) {

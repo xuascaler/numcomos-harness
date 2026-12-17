@@ -7,7 +7,7 @@ export function observation(method: string | undefined, path: string, header?: s
   if (path === Route.approvals) return true;
   if (header !== Observe.enabled) return false;
   const route = path.split('?')[0];
-  return route === Route.agent || route === Route.runs ||
+  return route === Route.agent || route === Route.runs || route === Route.tasks ||
     /^\/api\/(tasks\/[a-f0-9-]{36}\/runs|runs\/[a-f0-9-]{36}\/events)$/.test(route);
 }
 

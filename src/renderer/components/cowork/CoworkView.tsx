@@ -3,6 +3,7 @@ import type { CoworkBrowserAnnotationMessageBatch } from '@shared/cowork/browser
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 
+import { Slot } from '../../../../apps/web/uiPlugins';
 import { buildGoalSettingMessageMetadata } from '../../../common/goalCommandDisplay';
 import { buildSessionTitleFromInput, buildSessionTitleInput } from '../../../common/sessionTitle';
 import { BlankDocumentKind } from '../../../shared/artifactPreview/blankDocument';
@@ -66,6 +67,7 @@ import {
 import type { MediaAttachmentRef } from '../../types/mediaGeneration';
 import { isDefaultAgentId, usesManagedPresetAvatar } from '../../utils/agentDisplay';
 import { applyOptimisticGoalCommand } from '../../utils/goalCommand';
+import { EnterpriseSlot } from '../../web/EnterpriseSlot';
 import AgentSettingsPanel from '../agent/AgentSettingsPanel';
 import { ArtifactNewTabContent, ArtifactPanel } from '../artifacts';
 import { ArtifactFileShareProvider } from '../artifacts/ArtifactFileShareController';
@@ -1091,6 +1093,7 @@ const CoworkView: React.FC<CoworkViewProps> = ({
 
   return (
     <div data-skin-cowork="true" className="relative flex-1 flex flex-col bg-background h-full overflow-hidden">
+      <EnterpriseSlot name={Slot.banner} />
       <SessionSwipeNavigator />
       <SkinBackdrop
         variant={shouldPresentConversation
@@ -1194,6 +1197,7 @@ const CoworkView: React.FC<CoworkViewProps> = ({
                           >
                             {i18nService.t('coworkHomeHeadline')}
                           </h2>
+                          <EnterpriseSlot name={Slot.welcome} />
                         </div>
 
                         <div

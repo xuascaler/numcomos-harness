@@ -39,6 +39,13 @@ const zh = {
   webDshUnavailable: '本机 Harness 未就绪，请检查运行时安装',
   webOfficeTimeout: '编辑器等待超时，请重试',
   webFiles: '我的文件',
+  webServer: '企业工作区',
+  webServerExtensions: '技能与连接器',
+  webNewFile: '新建文件',
+  webFileName: '文件名称',
+  webTaskPolicy: '由服务端按账号策略执行，模型、工作区和工具审批遵循管理员配置。',
+  webServerModels: '当前模型由服务器分配。如需切换模型或配置供应商，请联系管理员在企业管理后台调整。',
+  webServerNotice: '会话和工作区文件保存在服务器上。模型会收到对话和任务所需的文件内容。工具审批和可用模型由服务端策略管理。',
   webLocal: '本机工作区',
   webModel: '连接模型',
   webWorkspacePolicy: '连接模型后，任务所需的文件内容会发给你选择的模型服务。',
@@ -98,6 +105,13 @@ const en: Record<keyof typeof zh, string> = {
   webDshUnavailable: 'Local Harness not ready. Check the runtime installation.',
   webOfficeTimeout: 'Editor timed out. Please retry.',
   webFiles: 'My files',
+  webServer: 'Enterprise workspace',
+  webServerExtensions: 'Skills and connectors',
+  webNewFile: 'New file',
+  webFileName: 'File name',
+  webTaskPolicy: 'The server applies your account policy for the model, workspace and tool approvals.',
+  webServerModels: 'The server assigns your model. Ask an administrator to change the model or provider in the admin console.',
+  webServerNotice: 'Chats and workspace files are stored on the server. Models receive your messages and relevant file content. Server policies govern tool approvals and available models.',
   webLocal: 'Local workspace',
   webModel: 'Connect model',
   webWorkspacePolicy: 'File content needed for a task is shared with your chosen model provider.',
@@ -122,3 +136,22 @@ const en: Record<keyof typeof zh, string> = {
 };
 
 export const webCopy = { zh, en };
+
+const serverZh = {
+  librarySource_local: '服务端文件', libraryLocalArtifact: '工作区文件', libraryAvailability_available: '服务端可用',
+  libraryInvalidLocalData: '无法读取工作区文件，请重试', libraryOpenWithApp: '下载副本', libraryRevealFile: '下载文件',
+  libraryEmptyTitle: '没有符合条件的工作区文件', libraryLocalEmptyTitle: '工作区中还没有文件',
+  libraryLocalEmptyDescription: '导入文件或新建文档，任务生成的可预览文件也会出现在这里。',
+  scheduledTasksFormSubtitle: '设置执行时间与任务指令，完成后可在历史中查看结果',
+  webOffline: '无法连接服务器，请检查网络连接后重试。',
+};
+const serverEn: typeof serverZh = {
+  librarySource_local: 'Server files', libraryLocalArtifact: 'Workspace file', libraryAvailability_available: 'Available on server',
+  libraryInvalidLocalData: 'Could not read workspace files. Please retry.', libraryOpenWithApp: 'Download a copy',
+  libraryRevealFile: 'Download file', libraryEmptyTitle: 'No matching workspace files',
+  libraryLocalEmptyTitle: 'No workspace files yet',
+  libraryLocalEmptyDescription: 'Import a file or create a document. Previewable task outputs also appear here.',
+  scheduledTasksFormSubtitle: 'Set the schedule and instructions. Results will appear in the run history.',
+  webOffline: 'Could not reach the server. Check your connection and try again.',
+};
+export const serverCopy: Record<'zh' | 'en', Record<string, string>> = { zh: serverZh, en: serverEn };

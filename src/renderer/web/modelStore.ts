@@ -9,9 +9,10 @@ import { type AppConfig, CONFIG_KEYS, defaultConfig, REMOVED_PROVIDER_MODELS_MIG
 import { hydrateStoredConfig, markCurrentProviderModelMigrationsApplied } from '../services/config';
 import { apiJson, postJson } from './api';
 import { loadBrowserPreferences, saveBrowserPreferences } from './browse';
+import { enterprise } from './enterpriseHost';
 import type { Catalog } from './protocol';
 
-const prefix = 'lobster-local:';
+const storageKey = (key: string) => (enterprise ? 'lobster-server:' + enterprise.scope + ':' : 'lobster-local:') + key;
 const secret = /api[_-]?key|token|password|secret|^key$/i;
 const inMemory = new Map<string, unknown>();
 export const WEB_MODEL_UPDATED = 'lobster-web-model-updated';
@@ -25,7 +26,7 @@ export function publicSettings(value: unknown) {
 
 function read(key: string) {
   if (inMemory.has(key)) return inMemory.get(key);
-  const value = localStorage.getItem(prefix + key);
+  const value = localStorage.getItem(storageKey(key));
   return value ? JSON.parse(value) : null;
 }
 
@@ -67,7 +68,7 @@ function credential(id: string, source: WebProvider) {
 export async function loadWebConfig() {
   const key = CONFIG_KEYS.APP_CONFIG;
   const config: AppConfig = structuredClone(read(key) || defaultConfig);
-  const { sessions: _sessions, ...catalog } = await apiJson<Catalog>(AgentRoute.Sessions);
+  const { sessions: _sessions, ...catalog } = await apiJson<Catalog>(enterprise ? AgentRoute.Config : AgentRoute.Sessions);
   const { configured, model, models, baseUrl, providers, defaultProvider, hasKey } = publish(catalog);
   config.usageAnalyticsEnabled = false;
   config.browserWebAccess = await loadBrowserPreferences();
@@ -164,7 +165,7 @@ async function saveProviders(next: AppConfig, previous: AppConfig) {
 export const webStore = {
   get: async (key: string) => structuredClone(read(key)),
   set: async (key: string, value: unknown) => {
-    if (key === CONFIG_KEYS.APP_CONFIG) {
+    if (!enterprise && key === CONFIG_KEYS.APP_CONFIG) {
       const next = value as AppConfig;
       const previous = read(key) as AppConfig | null;
       if (previous) await saveProviders(next, previous);
@@ -172,11 +173,11 @@ export const webStore = {
     }
     const local = key === CONFIG_KEYS.APP_CONFIG
       ? { ...(value as AppConfig), providers: undefined, model: undefined, api: undefined } : value;
-    localStorage.setItem(prefix + key, publicSettings(local));
+    localStorage.setItem(storageKey(key), publicSettings(local));
     inMemory.set(key, structuredClone(value));
   },
   remove: async (key: string) => {
     inMemory.delete(key);
-    localStorage.removeItem(prefix + key);
+    localStorage.removeItem(storageKey(key));
   },
 };

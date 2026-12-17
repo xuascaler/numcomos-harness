@@ -1,6 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 
+import { Extension } from '../../../../apps/web/contract';
 import { i18nService } from '../../services/i18n';
+import { enterprise } from '../../web/enterpriseHost';
+import { EnterpriseSlot } from '../../web/EnterpriseSlot';
 import { MANAGEMENT_PAGE_TITLE_TEXT } from '../common/managementTypography';
 import ComposeIcon from '../icons/ComposeIcon';
 import SidebarKitsIcon from '../icons/SidebarKitsIcon';
@@ -55,7 +58,8 @@ const SkillsAndConnectorsView: React.FC<SkillsAndConnectorsViewProps> = ({
   updateBadge,
   skillsReadOnly,
 }) => {
-  const sections = SKILLS_CONNECTORS_SECTION_ORDER;
+  const sections = enterprise ? SKILLS_CONNECTORS_SECTION_ORDER.filter(section => section !== SkillsConnectorsSection.Kits)
+    : SKILLS_CONNECTORS_SECTION_ORDER;
   const isMac = window.electron.platform === 'darwin';
   const isWindows = window.electron.platform === 'win32';
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -138,7 +142,9 @@ const SkillsAndConnectorsView: React.FC<SkillsAndConnectorsViewProps> = ({
 
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto min-h-0 [scrollbar-gutter:stable]">
         <div className="mx-auto w-full max-w-[1120px] px-8 py-6">
-          {activeSection === SkillsConnectorsSection.Kits ? (
+          {enterprise ? (
+            <EnterpriseSlot name={activeSection === SkillsConnectorsSection.Connectors ? Extension.mcp : Extension.skill} />
+          ) : activeSection === SkillsConnectorsSection.Kits ? (
             <KitsManager onTryAsking={onTryAsking} onUseKit={onUseKit} />
           ) : activeSection === SkillsConnectorsSection.Connectors ? (
             <McpManager onReturnToTask={onReturnToTask} />

@@ -113,6 +113,9 @@ export function center(sql: postgres.Sql, options: Directory) {
           await tx`UPDATE lobster_accounts SET label=${label.trim()},enabled=${enabled},admin=${admin},
             subject=${subject || null},issuer=${subject ? options.oidc!.issuer : null},
             login_hash=CASE WHEN ${enabled} THEN login_hash ELSE NULL END WHERE owner=${owner}`;
+          if (!enabled) {
+            await tx`UPDATE lobster_runtimes SET prewarm_at=0,warm_until=0,hits=0 WHERE owner=${owner}`;
+          }
           if (enabled && !current.enabled) {
             await tx`UPDATE lobster_runtimes SET next_due=0 WHERE owner=${owner} AND sleeping`;
           }

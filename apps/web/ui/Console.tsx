@@ -14,6 +14,7 @@ const en = {
   execute: 'Run now', runs: 'Run history', back: 'Back to server',
   panel: 'Server', files: 'Workspace', tasks: 'Scheduled tasks', save: 'Save', remove: 'Delete',
   name: 'File name', content: 'UTF-8 text', schedule: 'Cron (5 fields)', prompt: 'Task instructions',
+  limits: 'Priority and limits', priority: 'Priority (0–2)', seconds: 'Timeout (1–180 s)', tokens: 'Token limit', usd: 'Budget (USD)',
   readOnly: 'Independent read-only task (no writes or MCP)',
   expected: 'Required text file path (optional)', verified: 'Last verified result',
   zone: 'Time zone', add: 'Schedule', refresh: 'Refresh', close: 'Close', confirm: 'Delete this item?',
@@ -25,6 +26,7 @@ const zh: typeof en = {
   execute: '立即执行', runs: '执行记录', back: '返回服务器面板',
   panel: '服务器', files: '工作区', tasks: '定时任务', save: '保存', remove: '删除',
   name: '文件名', content: 'UTF-8 文本', schedule: 'Cron（五段）', prompt: '任务指令',
+  limits: '优先级与限额', priority: '优先级 (0–2)', seconds: '超时秒数 (1–180)', tokens: 'Token 上限', usd: '预算（美元）',
   readOnly: '独立只读任务（禁止写入和 MCP）',
   expected: '预期交付的文本文件路径（可选）', verified: '上次核验通过的结果',
   zone: '时区', add: '创建任务', refresh: '刷新', close: '关闭', confirm: '确认删除？',
@@ -53,6 +55,7 @@ export function Console({ request, view, visible, close, reference, disabled, ma
   const [tasks, schedule] = useState<Task[]>([]);
   const [servers, sync] = useState<string[]>([]);
   const [prompt, change] = useState('');
+  const [limits, configure] = useState<Record<string, number | undefined>>({});
   const [readOnly, setReadOnly] = useState(false);
   const [expectedFile, setExpectedFile] = useState('');
   const [cron, setCron] = useState('0 9 * * *');
@@ -102,13 +105,21 @@ export function Console({ request, view, visible, close, reference, disabled, ma
         <label>{t('schedule')}<input value={cron} onChange={e => setCron(e.target.value)} /></label>
         <label>{t('zone')}<input value={zone} onChange={e => setZone(e.target.value)} /></label>
         <label><input type="checkbox" checked={readOnly} onChange={e => setReadOnly(e.target.checked)} /> {t('readOnly')}</label>
+        <details><summary>{t('limits')}</summary>
+          {(['priority', 'seconds', 'tokens', 'usd'] as const).map(key =>
+            <label key={key}>{t(key)}<input type="number" value={limits[key] ?? ''}
+              min={key === 'priority' ? 0 : key === 'usd' ? 0.000001 : 1} max={key === 'priority' ? 2 : key === 'seconds' ? 180 : undefined}
+              step={key === 'usd' ? 'any' : 1} onChange={e => configure({ ...limits, [key]: e.target.value ? e.target.valueAsNumber : undefined })} />
+            </label>)}
+        </details>
         <label>{t('expected')}<input disabled={readOnly} value={expectedFile} onChange={e => setExpectedFile(e.target.value)} /></label>
         <textarea placeholder={t('prompt')} value={prompt} onChange={e => change(e.target.value)} />
         <button disabled={!prompt.trim()} onClick={() => run(async () => {
-          await request(Route.tasks, { method: 'POST', body: JSON.stringify({ schedule: cron, zone, prompt, readOnly, expectedFile: readOnly ? undefined : expectedFile.trim() || undefined }) });
+          await request(Route.tasks, { method: 'POST', body: JSON.stringify({ schedule: cron, zone, prompt, readOnly, limits, expectedFile: readOnly ? undefined : expectedFile.trim() || undefined }) });
           change('');
           setExpectedFile('');
           setReadOnly(false);
+          configure({});
           await refresh();
         })}>{t('add')}</button>
         {tasks.map(task => <article key={task.id}>
@@ -117,7 +128,7 @@ export function Console({ request, view, visible, close, reference, disabled, ma
           {!!task.readOnly && <small>{t('readOnly')}</small>}
           {task.expectedFile && <small>{task.expectedFile}</small>}
           {task.delivery && <DeliveryStatus run={task} task />}
-          <div>{t('next')} {new Date(task.due).toLocaleString()}</div>
+          {task.enabled !== 0 && <div>{t('next')} {new Date(task.due).toLocaleString()}</div>}
           {task.result && <button disabled={disabled} onClick={() => view(task.result!)}>{t(task.expectedFile ? 'verified' : 'result')}</button>}
           <button onClick={() => inspect(task.id)}>{t('runs')}</button>
           <button disabled={task.status === State.running || task.status === State.review} onClick={() => run(async () => {

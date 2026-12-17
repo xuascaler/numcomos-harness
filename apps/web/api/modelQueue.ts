@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { ModelRole } from '../contract';
 
 type Slot = () => void;
-export type Acquire = (role: ModelRole, signal: AbortSignal) => Promise<Slot>;
+export type Acquire = (role: ModelRole, signal: AbortSignal, priority?: number) => Promise<Slot>;
 
 export function concurrency(value: string | undefined, fallback: number, max: number) {
   const limit = Number(value ?? fallback);
@@ -14,18 +14,21 @@ export function concurrency(value: string | undefined, fallback: number, max: nu
 // Each worker owns one account and one active provider. Never hold a parent slot while consulting.
 export function modelQueue(limit: number, record: (role: ModelRole, ms: number, cancelled: boolean) => void) {
   let active = 0, children = 0;
-  type Waiter = { role: ModelRole; grant: () => void };
+  type Waiter = { role: ModelRole; rank: number; grant: () => void };
   const queue: Waiter[] = [];
   function pump() {
     while (active < limit) {
-      const main = limit === 1 ? queue.findIndex(item => item.role === ModelRole.main) : -1;
-      const i = main >= 0 ? main : queue.findIndex(item =>
-        item.role !== ModelRole.specialist || children < Math.max(1, limit - 1));
+      // A priority step can overtake up to five seconds of arrivals. Older work eventually wins.
+      let i = -1;
+      for (const [index, item] of queue.entries()) {
+        if (item.role === ModelRole.specialist && children >= Math.max(1, limit - 1)) continue;
+        if (i < 0 || item.rank < queue[i].rank) i = index;
+      }
       if (i < 0) break;
       queue.splice(i, 1)[0].grant();
     }
   }
-  const acquire: Acquire = (role, signal) => new Promise((resolve, reject) => {
+  const acquire: Acquire = (role, signal, priority = 0) => new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const start = performance.now();
     const measure = (cancelled: boolean) => {
@@ -40,7 +43,7 @@ export function modelQueue(limit: number, record: (role: ModelRole, ms: number, 
       reject(signal.reason);
       pump();
     };
-    const waiter = { role, grant() {
+    const waiter = { role, rank: start - priority * 5000 - Number(limit === 1 && role === ModelRole.main) * 1000, grant() {
       signal.removeEventListener('abort', abort);
       measure(false);
       active++;
