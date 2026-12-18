@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && esbuild ui/main.tsx --bundle --format=esm --minify --outfile=dist/app.js && esbuild api/start.ts --alias:fast-xml-parser=./node_modules/fast-xml-parser --alias:fflate=./node_modules/fflate/esm/index.mjs --platform=node --format=esm --bundle --outfile=dist/server.mjs && esbuild api/control.ts --platform=node --format=esm --bundle --outfile=dist/control.mjs",
+    "build": "tsc --noEmit && esbuild ui/managed.tsx --bundle --format=esm --minify --outfile=dist/center.js && esbuild ui/main.tsx --bundle --format=esm --minify --outfile=dist/app.js && esbuild api/start.ts --alias:fast-xml-parser=./node_modules/fast-xml-parser --alias:fflate=./node_modules/fflate/esm/index.mjs --platform=node --format=esm --bundle --outfile=dist/server.mjs && esbuild api/control.ts --platform=node --format=esm --bundle --outfile=dist/control.mjs",
     "start": "node dist/server.mjs",
     "local": "node --env-file=.env dist/server.mjs --local-ui",
     "test": "vitest run --config vitest.config.ts"

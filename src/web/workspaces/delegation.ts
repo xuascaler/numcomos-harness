@@ -37,7 +37,7 @@ export function buildRoster(
 
 /** Desktop subagent storage reads the parent from cowork_sessions. Keep the browser's
  * existing conversation IDs and provide the same relational projection in chat.sqlite. */
-export function attachSubagents(store: SessionStore, host: DshHostManager, bridge: Pick<DshHostManager, 'setSubagentBindingHandler'> = host) {
+export function prepareSubagentTables(store: SessionStore) {
   const { db } = store;
   db.exec(`
     CREATE TABLE IF NOT EXISTS cowork_sessions (
@@ -59,6 +59,11 @@ export function attachSubagents(store: SessionStore, host: DshHostManager, bridg
     END;
   `);
   db.prepare('INSERT OR IGNORE INTO cowork_sessions(id,claude_session_id,agent_id,title,updated_at) SELECT id,nativeId,agentId,title,updatedAt FROM sessions').run();
+}
+
+export function attachSubagents(store: SessionStore, host: DshHostManager, bridge: Pick<DshHostManager, 'setSubagentBindingHandler'> = host) {
+  prepareSubagentTables(store);
+  const { db } = store;
   // The host notifies all active adapters. Only the one owning this root
   // should handle a child's question, permission request or completion.
   class OwnedChildren extends DshSubagentSessions {

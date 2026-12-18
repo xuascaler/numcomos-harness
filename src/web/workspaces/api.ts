@@ -28,7 +28,8 @@ const ErrorCode = {
 const fail = (error: string, status: number) => Response.json({ error }, { status });
 const AgentPrefix = '/api/agent/';
 
-export function createWorkspaces(directory: string, agentDataDir?: string, disk?: string, defaultProject?: string) {
+export function createWorkspaces(directory: string, agentDataDir?: string, disk?: string, defaultProject?: string,
+  policy?: import('../managedPolicy').ManagedPolicy) {
   const { home, diskRoot, globalDirectory, dataDirectory, validate, browse, workingDirectory, present } =
     createDirectories(directory, agentDataDir, disk, defaultProject);
   const registry = createRegistry(home);
@@ -94,7 +95,7 @@ export function createWorkspaces(directory: string, agentDataDir?: string, disk?
       getScheduler: () => tasks.scheduler, onlineEditors, imDelivery,
       channelsBundleDir,
       listAgents: registry.list, agentDataDir: () => dataDirectory(AgentId.Main), workingDirectoryFor, diskRoot,
-      skillsDir: join(home, 'skills'), preferencesDir: home,
+      skillsDir: join(home, 'skills'), preferencesDir: home, managedModel: policy?.model,
       resolveCwd: (requested: string) => requested.trim() ? validate(requested) : workingDirectoryFor(id),
     });
     return { agent, close: agent.close };
@@ -105,7 +106,7 @@ export function createWorkspaces(directory: string, agentDataDir?: string, disk?
     if (!profile?.enabled || closed || closing.has(profile.id)) return { stopped: true };
     return runtime(profile).agent.runTask(task, signal, runId);
   }, AgentId.Main, validate, imDelivery, {
-    canUse: id => !!registry.find(id)?.enabled,
+    canUse: id => !!registry.find(id)?.enabled, paused: policy?.paused,
     normalize: input => {
       applyLocalAnnounceDeliveryNormalization(input, { getIMGatewayManager: () => messaging().manager });
     },
@@ -267,5 +268,23 @@ export function createWorkspaces(directory: string, agentDataDir?: string, disk?
     try { await Promise.all(closing.values()); }
     finally { registry.close(); }
   }
-  return Object.assign(handle, { forAgent, close, onlineEditors, consumeDshView: (url: URL) => coordinator.tickets.consume(url) });
+  function status() {
+    let due: number | null = null;
+    const jobs = tasks.scheduler.listTasks();
+    for (const task of jobs) {
+      const next = task.state.nextRunAtMs;
+      if (task.enabled && next !== null && (due === null || next < due)) due = next;
+    }
+    const busy = tasks.scheduler.hasRunningTasks() || !!im?.active() || !coordinator.turns().next().done
+      || [...disks.values()].some(disk => disk.pending > 0 || disk.office.hasSessions());
+    const running = Math.max(tasks.scheduler.getRunningTaskIds().length, [...coordinator.turns()].length);
+    return { busy, due, ...policy?.report(jobs.length, running, active.get(AgentId.Main)?.agent.mcpCount() ?? 0, tasks.report()) };
+  }
+  const consumeDshView = (url: URL, session?: string) => coordinator.tickets.consume(url, session);
+  function prepare() {
+    const main = registry.find(AgentId.Main);
+    if (!main) throw new Error('Missing primary agent');
+    runtime(main);
+  }
+  return Object.assign(handle, { forAgent, close, status, prepare, onlineEditors, consumeDshView });
 }

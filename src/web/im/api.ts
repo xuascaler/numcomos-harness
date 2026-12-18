@@ -276,5 +276,5 @@ export function createImApi({ dataDir, host, start, channelsBundleDir, cwd, inbo
     db.close();
   }
 
-  return { handle, close, channelsBridge, channelsBundleDir, forgetSession, sync, manager };
+  return { handle, close, channelsBridge, channelsBundleDir, forgetSession, sync, manager, active: () => configured().length > 0 };
 }

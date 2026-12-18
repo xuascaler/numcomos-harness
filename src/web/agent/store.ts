@@ -47,6 +47,7 @@ export interface AgentOptions {
   diskRoot?: string;
   preferencesDir?: string;
   skillsDir?: string;
+  managedModel?: import('./config').ModelConfig;
 }
 
 type Row = AgentSessionSummary & { createdAt: number; nativeId: string | null; scheduled: number; permissionPreset: string | null };

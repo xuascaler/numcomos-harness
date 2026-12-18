@@ -4,11 +4,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
 
+import { ManagedWeb } from '../../../src/shared/localWeb/managed';
 import { Route } from '../contract';
 
 type Target = { endpoint: string; key: string; provider: string };
 type Usage = { input: number; output: number };
 type Options = { control: string; owner: string; token: string; primary: Target;
+  instructions?: (model: string) => Promise<string | undefined>;
   prices: Record<string, Usage>; streamUsage?: boolean; fallback?: Target & { models: string[] }; output: number };
 
 async function readModelRequest(req: IncomingMessage) {
@@ -86,7 +88,17 @@ export async function modelGateway(options: Options) {
     const abort = new AbortController();
     res.on('close', () => abort.abort());
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(180000)]);
-    const { body, length } = await readModelRequest(req);
+    const parsed = await readModelRequest(req);
+    const body = parsed.body;
+    let length = parsed.length;
+    if (options.instructions) {
+      const instructions = await options.instructions(body.model);
+      if (instructions === undefined) return finish(403);
+      if (instructions) {
+        body.messages.unshift({ role: 'system', content: instructions });
+        length = Math.max(length, Buffer.byteLength(JSON.stringify(body)));
+      }
+    }
     if (body.max_completion_tokens !== undefined && body.max_tokens !== undefined) return finish(400);
     const output = body.max_completion_tokens ?? body.max_tokens ?? options.output;
     const n = body.n ?? 1;
@@ -108,6 +120,11 @@ export async function modelGateway(options: Options) {
           if (response.status === 429 && Date.now() < deadline) {
             await wait(250 + Math.random() * 250, undefined, { signal });
             continue;
+          }
+          if (response.status === 402 && options.instructions) {
+            res.writeHead(402, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: ManagedWeb.Budget, code: ManagedWeb.Budget } }));
+            return;
           }
           return finish(response.status);
         }

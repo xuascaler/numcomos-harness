@@ -3,8 +3,10 @@ import type { IncomingHttpHeaders, Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { LocalSocket } from '../shared/localWeb/constants';
+import { ManagedWeb as M } from '../shared/localWeb/managed';
 import { AgentError, AgentEvent, AgentRoute } from './agent/constants';
 import { Loopback } from './http';
+import type { ManagedWorker } from './managed';
 import { OfficeSocketPath } from './office/constants';
 import type { OnlineEditors } from './office/online';
 import { agentEvents } from './stream';
@@ -19,11 +21,16 @@ export function validSocket(headers: IncomingHttpHeaders, port?: number) {
 }
 
 // One client-initiated turn per connection. Never route arbitrary browser-supplied RPC names or URLs.
-export function attachAgentSocket(server: Server, dispatch: Dispatch, editors?: OnlineEditors) {
+export function attachAgentSocket(server: Server, dispatch: Dispatch, editors?: OnlineEditors, managed?: ManagedWorker) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (req, socket, head) => {
+    if (managed) {
+      if (managed.authorize(req) !== 200 || req.headers.origin !== managed.origin.origin) return socket.destroy();
+      if (req.url?.startsWith(M.Dsh)) return managed.relay.upgrade(req, socket, head);
+    }
     const office = req.url === OfficeSocketPath && editors;
-    if ((!office && req.url !== LocalSocket.Path) || !validSocket(req.headers, req.socket.localPort)) {
+    const valid = managed ? req.headers['sec-websocket-protocol'] === LocalSocket.Protocol : validSocket(req.headers, req.socket.localPort);
+    if ((!office && req.url !== LocalSocket.Path) || !valid) {
       socket.destroy();
       return;
     }
@@ -45,7 +52,7 @@ export function attachAgentSocket(server: Server, dispatch: Dispatch, editors?: 
         try {
           const { agentId, input } = JSON.parse(raw.toString());
           if (typeof agentId !== 'string' || !input || typeof input !== 'object') throw new Error();
-          const response = await dispatch(agentId, new Request('http://' + req.headers.host + AgentRoute.Chat, {
+          const response = await dispatch(agentId, new Request((managed?.origin.origin ?? 'http://' + req.headers.host) + AgentRoute.Chat, {
             method: 'POST', body: JSON.stringify(input), signal: controller.signal,
           }));
           if (!response.ok || !response.body) {

@@ -130,14 +130,17 @@ function runFilters(value: RunFilter = {}) {
 }
 
 interface TaskRouting {
+  paused?(): boolean;
   normalize(input: ScheduledTaskInput): void;
   canUse(id: string): boolean;
 }
 
 // Node has no Electron powerMonitor. Detect suspend by the missed timer ticks.
 class LocalScheduler extends LobsterScheduler {
+  paused?: () => boolean;
   private previous = Date.now();
   override async tick() {
+    if (this.paused?.()) return;
     const now = Date.now();
     if (now - this.previous > 30_000) this.reconcileMissedJobs();
     this.previous = now;
@@ -174,6 +177,7 @@ export function createTaskApi(
   migrate(db, scheduler, defaultAgentId);
   const missed = scheduler.listTasks().filter(task => task.enabled && task.state.nextRunAtMs !== null
     && task.state.nextRunAtMs < Date.now() - TICK_MS);
+  if (scheduler instanceof LocalScheduler) scheduler.paused = routing?.paused;
   scheduler.start();
   for (const task of missed) {
     db.prepare("UPDATE lobster_scheduled_tasks SET state_json=json_set(state_json,'$.lastError',?) WHERE id=?")
@@ -251,6 +255,7 @@ export function createTaskApi(
     if (task.state.runningAtMs !== null) return fail(AgentError.Busy, 409);
     switch (path) {
       case TaskRoute.Run: {
+        if (routing?.paused?.()) return fail(AgentError.Busy, 409);
         const { runId, completion } = scheduler.startRunNow(task.id);
         void completion.catch(error => console.error('[WebTasks] Manual task failed', error));
         return Response.json({ ok: true, runId });
@@ -286,5 +291,16 @@ export function createTaskApi(
       throw error;
     }
   }
-  return Object.assign(handle, { close, scheduler });
+  function report() {
+    const since = new Date(Date.now() - 86400000).toISOString();
+    const totals = db.prepare(`SELECT count(*) FILTER (WHERE status=?) AS done,
+      count(*) FILTER (WHERE status=?) AS failed, count(*) FILTER (WHERE status=?) AS cancelled
+      FROM lobster_scheduled_task_runs WHERE started_at>=?`)
+      .get(TaskStatus.Success, TaskStatus.Error, TaskStatus.Stopped, since) as { done: number; failed: number; cancelled: number };
+    const recent = db.prepare(`SELECT id,status,started_at FROM lobster_scheduled_task_runs
+      ORDER BY started_at DESC LIMIT 10`).all() as { id: string; status: string; started_at: string }[];
+    return { ...totals, recent: recent.map(({ id, status, started_at }) =>
+      ({ id, status, started: Date.parse(started_at), scheduled: 1, failure: null as string | null })) };
+  }
+  return Object.assign(handle, { close, scheduler, report });
 }

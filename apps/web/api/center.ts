@@ -54,9 +54,10 @@ export async function input(req: IncomingMessage) {
   if (!data || typeof data !== 'object') throw new Invalid();
   return data as Record<string, unknown>;
 }
-export function center(sql: postgres.Sql, options: Directory) {
+export function center(sql: postgres.Sql, options: Directory, managed = false) {
   const ids = options.users.map(user => user.id);
   function credential(auth: string | undefined, session: string) {
+    if (managed) return sql`owner IN (SELECT owner FROM lobster_sessions WHERE digest=${session} AND expires>now())`;
     return auth !== undefined
         ? sql`login_hash=${auth.startsWith('Bearer ') ? hash(auth.slice(7)) : ''}`
         : sql`issuer=${options.oidc?.issuer ?? ''} AND owner IN
@@ -116,7 +117,7 @@ export function center(sql: postgres.Sql, options: Directory) {
           if (!enabled) {
             await tx`UPDATE lobster_runtimes SET prewarm_at=0,warm_until=0,hits=0 WHERE owner=${owner}`;
           }
-          if (enabled && !current.enabled) {
+          if (enabled && !current.enabled && !managed) {
             await tx`UPDATE lobster_runtimes SET next_due=0 WHERE owner=${owner} AND sleeping`;
           }
           if (!(await tx`SELECT 1 FROM lobster_accounts WHERE admin AND enabled AND owner IN ${tx(ids)}

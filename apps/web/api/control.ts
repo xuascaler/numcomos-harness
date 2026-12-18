@@ -1,7 +1,11 @@
 import { createServer } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 
+import postgres from 'postgres';
+
+import { publicOrigin } from '../../../src/shared/localWeb/managed';
 import { Route, ServiceRole } from '../contract';
+import { migratePlatform } from './cutover';
 import { modelEndpoints, patchSettings, scaleDeployment } from './kubernetes';
 import { thresholds } from './monitoring';
 import { platform } from './platform';
@@ -12,10 +16,12 @@ const env = process.env;
 const limits = thresholds(env);
 const ids = (value?: string) => value?.split(',').map(id => id.trim()).filter(Boolean) ?? [];
 const users = owners(env.PLATFORM_USERS ?? '[]');
+const managedOrigin = env.LOBSTER_WEB_MANAGED === '1' ? publicOrigin(env.PUBLIC_ORIGIN ?? '').origin : undefined;
 async function connect() {
   for (let attempt = 1; ; attempt++) {
     try {
       return await platform({
+        managedOrigin,
         users, metricsToken: env.METRICS_TOKEN, thresholds: limits, admins: ids(env.PLATFORM_ADMINS), reserved: ids(env.RESERVED_RUNTIMES),
         oidc: env.OIDC_ISSUER || env.OIDC_CLIENT_ID || env.OIDC_CLIENT_SECRET ? {
           issuer: env.OIDC_ISSUER ?? '', origin: env.PUBLIC_ORIGIN ?? '',
@@ -34,6 +40,14 @@ async function connect() {
       await wait(2000);
     }
   }
+}
+if (process.argv.includes('--migrate-platform')) {
+  if (!managedOrigin || !env.DATABASE_URL) throw new Error('Managed mode and explicit database required');
+  const sql = postgres(env.DATABASE_URL, { max: 1 });
+  try {
+    console.log('[Platform] Migrated runtimes', await migratePlatform(sql, users.map(user => user.id)));
+  } finally { await sql.end(); }
+  process.exit(0);
 }
 const control = await connect();
 const scheduler = process.argv.includes('--scheduler');
@@ -100,5 +114,6 @@ process.once('SIGTERM', () => {
   clearInterval(alerts);
   clearInterval(reports);
   clearInterval(timer);
+  control.drain();
   server.close(() => { void control.close(); });
 });

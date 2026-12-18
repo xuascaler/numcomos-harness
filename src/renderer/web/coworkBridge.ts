@@ -17,6 +17,7 @@ import { openEcosystemView } from './dshView';
 import { enterprise } from './enterpriseHost';
 import { errorMessage, t } from './files';
 import { imSessionEvents } from './imSessions';
+import { socketUrl } from './managed';
 import { memory, memoryEnabled, setMemoryEnabled } from './memory';
 import { webSessionRef } from './modelStore';
 import type { AgentEvent, Catalog } from './protocol';
@@ -180,7 +181,7 @@ function start(options: CoworkStartOptions & Partial<CoworkContinueOptions>): Pr
     systemPrompt: options.systemPrompt, thinkingLevel: options.thinkingLevel, message: prompt, submissionId, retryMessageId: options.retryMessageId, model, cwd, activeSkillIds: options.activeSkillIds, sessionId: options.sessionId, filePath: office?.relative };
   return new Promise(resolve => {
     const host = enterprise;
-    const ws = host ? undefined : new WebSocket('ws://' + location.host + LocalSocket.Path, LocalSocket.Protocol);
+    const ws = host ? undefined : new WebSocket(socketUrl(LocalSocket.Path), LocalSocket.Protocol);
     let sessionId = '';
     let finished = false;
     let refreshSkills = false;

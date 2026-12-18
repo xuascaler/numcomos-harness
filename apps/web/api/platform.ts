@@ -4,12 +4,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import postgres from 'postgres';
 
+import { ManagedWeb } from '../../../src/shared/localWeb/managed';
 import { type Metrics, Observe, Ops, Route } from '../contract';
 import { notifier } from './alerts';
 import { modelReceipt, provisionBudgets, resources } from './budgets';
 import { audit, center, type Directory, installed, migrate } from './center';
 import { claimBatch, provisionDispatch } from './dispatch';
 import type { Scale } from './kubernetes';
+import { managedGateway } from './managedGateway';
 import { monitorAlerts,provisionMonitor } from './monitorAlerts';
 import { sampler, type Thresholds,thresholds } from './monitoring';
 import { observation, observe } from './observations';
@@ -23,6 +25,7 @@ import { hash, service, type Tenant } from './tenants';
 import { provisionPlugins, sharedPlugins } from './uiPlugins';
 
 type Options = Directory & {
+  managedOrigin?: string;
   metricsToken?: string;
   thresholds?: Thresholds;
   database: string;
@@ -45,7 +48,7 @@ export async function platform(options: Options) {
   const limits = options.thresholds ?? thresholds();
   const sql = postgres(options.database, { max: 12, connect_timeout: 5, onnotice: () => {} });
   const sso = singleSignOn(sql, options.oidc);
-  const directory = center(sql, options);
+  const directory = center(sql, options, !!options.managedOrigin);
   const owners = options.users.map(user => user.id);
   const byId = new Map(options.users.map(user => [user.id, user]));
   const notify = notifier(sql, options.webhook);
@@ -57,8 +60,14 @@ export async function platform(options: Options) {
       owner text PRIMARY KEY, generation text, sleeping boolean NOT NULL DEFAULT false,
       last_active bigint NOT NULL, next_due bigint, checked bigint NOT NULL DEFAULT 0
     )`;
+    // Existing enterprise workers use a different SQLite schema and control protocol.
+    await tx`ALTER TABLE lobster_runtimes ADD COLUMN IF NOT EXISTS managed_web boolean NOT NULL DEFAULT false`;
+    const [conflict] = await tx`SELECT owner FROM lobster_runtimes WHERE owner IN ${tx(owners)}
+      AND managed_web<>${!!options.managedOrigin} LIMIT 1`;
+    if (conflict) throw new Error('Use separate accounts and storage for managed Local Web');
     for (const user of options.users) {
-      await tx`INSERT INTO lobster_runtimes(owner,last_active) VALUES(${user.id},${Date.now()})
+      await tx`INSERT INTO lobster_runtimes(owner,last_active,sleeping,managed_web)
+        VALUES(${user.id},${Date.now()},${!!options.managedOrigin},${!!options.managedOrigin})
         ON CONFLICT(owner) DO NOTHING`;
     }
     await migrate(tx, options);
@@ -74,7 +83,7 @@ export async function platform(options: Options) {
     throw error;
   });
 
-  const endpoint = options.address ?? (id => 'http://' + service(id) + ':8080');
+  const endpoint = options.address ?? (id => 'http://' + service(id) + ':' + (options.managedOrigin ? ManagedWeb.Port : 8080));
   const headers = (user: Tenant, generation?: string) => ({
     authorization: 'Bearer ' + user.workerToken, 'x-runtime-owner': user.id,
     ...(generation && { 'x-runtime-generation': generation }),
@@ -99,6 +108,7 @@ export async function platform(options: Options) {
   async function ready(user: Tenant, lease: Lease) {
     const { row } = lease;
     const report = await boot(user, lease);
+    if (options.managedOrigin) return report.generation;
     const skills = await leases.guarded(lease, tx => installed(tx, user.id));
     const body = JSON.stringify(skills);
     const selected = row.selected || report.defaultModel;
@@ -229,6 +239,7 @@ export async function platform(options: Options) {
     }, authorize);
   }
 
+  const gateway = options.managedOrigin ? managedGateway(sql, options, options.managedOrigin, sso, endpoint, admit) : undefined;
   const server = createServer(async (req, res) => {
     const path = req.url ?? '';
     res.setHeader('Cache-Control', 'no-store');
@@ -244,17 +255,30 @@ export async function platform(options: Options) {
         return reply(200);
       }
       const route = path.split('?')[0];
-      if (route === Route.reservation || route === Route.settlement) {
+      if (route === Route.reservation || route === Route.settlement || (gateway && path === ManagedWeb.Policy)) {
         const owner = req.headers['x-runtime-owner'];
         const worker = typeof owner === 'string' ? byId.get(owner) : undefined;
         if (!worker || hash(req.headers.authorization ?? '') !== hash('Bearer ' + worker.workerToken)) return reply(401);
+        if (route === ManagedWeb.Policy) {
+          if (req.method !== 'GET') return reply(405);
+          const snapshot = await sql.begin(async tx => {
+            const [row] = await tx`SELECT selected,paused FROM lobster_runtimes JOIN lobster_accounts USING(owner)
+              WHERE owner=${worker.id} AND enabled FOR SHARE`;
+            return row && { ...row, owner: worker.id, skills: await installed(tx, worker.id) };
+          });
+          return snapshot ? reply(200, snapshot) : reply(403);
+        }
         return await modelReceipt(sql, req, worker.id, route === Route.reservation, reply);
       }
-      if (req.method === 'GET' && (route === Route.login || route === Route.callback)) {
+      if (gateway && !gateway.platformRoute(req)) {
+        await gateway.handle(req, res);
+        return;
+      }
+      if (!gateway && req.method === 'GET' && (route === Route.login || route === Route.callback)) {
         if (!await sso.redirect(req, res, route).catch(() => false)) reply(403);
         return;
       }
-      if (req.method !== 'GET' && !req.headers.authorization &&
+      if (!gateway && req.method !== 'GET' && !req.headers.authorization &&
         (!options.oidc || req.headers.origin !== options.oidc.origin || req.headers['x-lobster'] !== '1')) return reply(403);
       if (path === Route.logout && req.method === 'POST') {
         await sso.logout(req, res);
@@ -290,6 +314,7 @@ export async function platform(options: Options) {
       }
       if (path === Route.identity) return reply(200, { ...account, issuer: options.oidc?.issuer });
       if (path === Route.users || path === Route.skills) return await directory.handle(path, req, account, sso.session(req), reply);
+      if (gateway) return reply(404);
       if (!/^\/(api|v1)\//.test(path) || !['GET','POST','DELETE'].includes(req.method ?? '')) return reply(404);
       const sample = observation(req.method, path, req.headers[Observe.request]) ? await observe(sql, user.id) : null;
       if (sample && (sample.sleeping || !sample.generation)) {
@@ -348,8 +373,11 @@ export async function platform(options: Options) {
     }
   });
 
+  if (gateway) server.on('upgrade', gateway.upgrade);
   const health = instanceHealth(sql);
-  return { server, tick, dispatch, notify, report, pulse: health.pulse, close: async () => {
+  const drain = () => gateway?.close();
+  return { server, tick, dispatch, notify, report, pulse: health.pulse, drain, close: async () => {
+    drain();
     await health.leave().catch(() => {});
     await sql.end({ timeout: 10 });
   } };

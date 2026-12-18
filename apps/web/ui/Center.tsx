@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { type Account, Management as Op, Route, type Skill } from '../contract';
 import { Operations } from './Operations';
@@ -35,12 +35,13 @@ const t = (key: keyof typeof en) => (navigator.language.startsWith('zh') ? zh : 
 type Identity = { owner: string; admin: boolean; issuer?: string };
 type Props = { request: (path: string, init?: RequestInit) => Promise<Response>; disabled: boolean; standalone?: boolean };
 
-export function Center({ request, disabled, standalone }: Props) {
+export function Center({ request, disabled, standalone, member }: Props & { member?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [me, identify] = useState<Identity>();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [ops, manage] = useState(!!standalone);
+  const isAdmin = standalone ? !member : !!me?.admin;
+  const [ops, manage] = useState(!!standalone && !member);
   const [users, tab] = useState(false);
   const [filter, search] = useState('');
   const [message, show] = useState('');
@@ -70,6 +71,14 @@ export function Center({ request, disabled, standalone }: Props) {
       show(previous => previous || t(e instanceof Response && e.status === 409 ? 'duplicate' : 'error'));
     } finally { wait(false); }
   }
+  useEffect(() => {
+    if (!member) return;
+    let active = true;
+    void request(Route.skills).then(res => res.json()).then(result => {
+      if (active) setSkills(result);
+    }).catch(() => { if (active) show(t('error')); });
+    return () => { active = false; };
+  }, [member, request]);
   return <>
     {!standalone && <button disabled={disabled} onClick={() => {
       dialog.current?.showModal();
@@ -79,14 +88,14 @@ export function Center({ request, disabled, standalone }: Props) {
       onClose={() => { manage(false); if (renew) location.reload(); show(''); setAccounts([]); setSkills([]); tab(false); }}>
       <fieldset disabled={busy}>
         {(!standalone || renew) && <button className="end" onClick={() => standalone ? location.reload() : dialog.current?.close()}>{t('close')}</button>}
-        {(standalone || me?.admin) && <button disabled={renew} aria-current={ops} onClick={() => {
+        {isAdmin && <button disabled={renew} aria-current={ops} onClick={() => {
           show(''); manage(true);
         }}>{t('ops')}</button>}
         <button disabled={renew} aria-current={!ops && !users} onClick={() => load(false)}>{t('skills')}</button>
-        {(standalone || me?.admin) && <button disabled={renew} aria-current={!ops && users} onClick={() => load(true)}>{t('users')}</button>}
+        {isAdmin && <button disabled={renew} aria-current={!ops && users} onClick={() => load(true)}>{t('users')}</button>}
         {!ops && <button disabled={renew} onClick={() => load(users)}>{t('refresh')}</button>}
         <p role="status">{message}</p>
-        {renew ? null : ops && (standalone || me?.admin) ? <Operations request={request} /> : users ? <>
+        {renew ? null : ops && isAdmin ? <Operations request={request} /> : users ? <>
           <small>{t('reserved')} {me?.issuer}</small>
           {accounts.map(a => <details key={a.owner + revision}>
             <summary>{a.label ?? t('spare')} · {a.owner} {a.admin && t('admin')} · {!a.enabled ? t('off') :

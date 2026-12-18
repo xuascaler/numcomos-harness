@@ -3,6 +3,7 @@ import type { CoworkSessionSource, CoworkSessionStatus } from '../../shared/cowo
 import type { CoworkGoal } from '../../shared/cowork/goal';
 import type { CoworkModelChange } from '../../shared/cowork/modelChange';
 import type { DshDeliveryOutcome } from '../../shared/dshEngine/hostConstants';
+import { ManagedWeb } from '../../shared/localWeb/managed';
 import type { Platform } from '../../shared/platform';
 
 export const AgentRoute = {
@@ -66,6 +67,7 @@ export const AgentError = {
   Provider: 'PROVIDER_ERROR',
   Auth: 'AUTH_FAILED',
   RateLimit: 'RATE_LIMITED',
+  Budget: ManagedWeb.Budget,
   Network: 'NETWORK_ERROR',
   Cancelled: 'CANCELLED',
   OfficeTimeout: 'OFFICE_TIMEOUT',

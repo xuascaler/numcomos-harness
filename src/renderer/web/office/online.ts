@@ -7,6 +7,7 @@ import {
   type OfficeCommand, OfficeFrame, type OfficeReport, OfficeSocketPath, type OnlineOfficeCall,
 } from '../../../web/office/constants';
 import { virtualPath } from '../files';
+import { socketUrl } from '../managed';
 import { withOfficeLocation } from './transport';
 
 const unavailable = (): OfficeAgentToolResult => ({
@@ -43,7 +44,7 @@ export function connectOfficeEditors(sessions: ReadonlyMap<string, string>) {
   const register = () => send({ type: OfficeFrame.Ready, handles: [...sessions.keys()] });
   const connect = () => {
     if (connection) return;
-    const socket = connection = new WebSocket('ws://' + location.host + OfficeSocketPath, LocalSocket.Protocol);
+    const socket = connection = new WebSocket(socketUrl(OfficeSocketPath), LocalSocket.Protocol);
     const active = new Map<string, AbortController>();
     socket.onopen = () => { delay = 1000; register(); };
     socket.onmessage = async event => {

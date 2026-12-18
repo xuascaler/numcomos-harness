@@ -9,6 +9,7 @@ import { hash } from './tenants';
 
 export type Provider = { issuer: string; origin: string; client: string; secret: string };
 const cookie = { session: '__Host-lobster', flow: '__Host-lobster-flow' } as const;
+export const sessionCookie = (key: string) => set(cookie.session, key, 28800);
 function read(req: IncomingMessage, name: string) {
   return req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(name + '='))?.slice(name.length + 1) ?? '';
 }
@@ -74,8 +75,8 @@ export function singleSignOn(sql: postgres.Sql, provider?: Provider) {
       WHERE issuer=${claims.iss} AND subject=${claims.sub} AND enabled FOR SHARE RETURNING owner`;
     if (!rows.length) return false;
     await audit(sql, rows[0].owner, Ops.sso, rows[0].owner);
-    res.setHeader('Set-Cookie', [set(cookie.session, key, 28800), set(cookie.flow, '', 0)]);
+    res.setHeader('Set-Cookie', [sessionCookie(key), set(cookie.flow, '', 0)]);
     return go('/');
   }
-  return { session, logout, redirect };
+  return { session, logout, redirect, sessionKey: (req: IncomingMessage) => read(req, cookie.session) };
 }

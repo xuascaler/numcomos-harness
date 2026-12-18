@@ -250,5 +250,6 @@ export function createMcpApi(dataDir: string, root: string | (() => string) = da
     for (const id of [...channels.keys(), ...logins.keys()]) stop(id);
     profile.close();
   }
-  return Object.assign(handle, { close, listTools, callTool, unlock });
+  const activeCount = () => list().filter(active).filter(authorized).length;
+  return Object.assign(handle, { close, listTools, callTool, unlock, activeCount });
 }

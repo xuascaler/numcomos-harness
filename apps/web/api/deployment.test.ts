@@ -1,13 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { expect, test } from 'vitest';
 import { parseAllDocuments } from 'yaml';
 
 test('enterprise rollouts protect replicated services without scaling single-writer workers', () => {
-  const dir = mkdtempSync(resolve('.test-cluster-'));
+  const tmp = mkdtempSync(resolve('.test-cluster-'));
+  const dir = join(tmp, 'apps/web');
   try {
+    mkdirSync(dir, { recursive: true });
+    const shared = 'src/shared/localWeb';
+    mkdirSync(join(tmp, shared), { recursive: true });
+    copyFileSync(join('../..', shared, 'managed.ts'), join(tmp, shared, 'managed.ts'));
     for (const name of ['deploy', 'api']) mkdirSync(join(dir, name));
     for (const path of ['deploy/platform.ts', 'deploy/k8s.yaml', 'api/tenants.ts']) copyFileSync(path, join(dir, path));
     const generate = (args: string[], overrides: Record<string, string> = {}) =>
@@ -54,8 +59,34 @@ test('enterprise rollouts protect replicated services without scaling single-wri
       .toContainEqual({ name:'MODEL_CONTROL_URL', value:'http://lobster-api:8080' });
     expect(() => render({ WEB_REPLICAS:'3',WEB_MAX_REPLICAS:'2' })).toThrow();
     for (const value of ['0', '2.5', '17']) expect(() => render({ CONTROL_REPLICAS: value })).toThrow();
+    appendFileSync(join(dir, 'private/platform.env'), 'LOBSTER_WEB_MANAGED=1\nPUBLIC_ORIGIN=https://web.example.test\n');
+    const managed = render({});
+    const get = (kind: string, name: string) => managed.find(item => item.kind === kind && item.metadata.name === name).spec;
+    expect(managed.some(d => d.metadata.name === 'lobster-web')).toBe(false);
+    expect(get('Service', 'lobster-api').ports[0].port).toBe(8080);
+    for (const name of ['lobster-u-alpha', 'lobster-u-beta']) {
+      const spec = get('Deployment', name);
+      expect(spec.replicas).toBe(0);
+      expect(spec.strategy.type).toBe('Recreate');
+      expect(get('PersistentVolumeClaim', name).accessModes).toEqual(['ReadWriteOnce']);
+      expect(spec.template.spec.volumes).toContainEqual({ name: 'history', persistentVolumeClaim: { claimName: name } });
+      const worker = spec.template.spec.containers[0];
+      expect(worker.image).toBe('registry.invalid/team/lobster-local-web:test');
+      expect(worker.env).toContainEqual({ name: 'PUBLIC_ORIGIN', value: 'https://web.example.test' });
+      expect(worker.ports[0].containerPort).toBe(5180);
+      for (const probe of [worker.startupProbe, worker.readinessProbe, worker.livenessProbe]) expect(probe.httpGet.port).toBe(5180);
+      expect(get('Service', name).ports).toEqual([{ port: 5180, targetPort: 5180 }]);
+      expect(get('NetworkPolicy', name).ingress[0].ports[0].port).toBe(5180);
+    }
+    const services = parseAllDocuments(generate(['compose']))[0].toJS().services;
+    expect(services['lobster-web']).toBeUndefined();
+    expect(services['lobster-api'].ports).toEqual(['127.0.0.1:8080:8080']);
+    expect(services['lobster-u-alpha'].build.target).toBe('managed');
+    expect(services['lobster-u-alpha'].ports).toBeUndefined();
+    expect(services['lobster-u-alpha'].networks).toEqual(['lobster-u-alpha']);
+    expect(services['lobster-u-beta'].networks).toEqual(['lobster-u-beta']);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
   }
 }, 20000);
 

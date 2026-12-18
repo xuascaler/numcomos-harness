@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http';
 
 import type postgres from 'postgres';
 
-import { Catalog, Ops } from '../contract';
+import { Catalog, type Metrics, Ops } from '../contract';
 import { audit, type Directory, input, Invalid } from './center';
 import { configure, isConfiguration, provisionChanges, visibleState } from './configChanges';
 import type { Snapshot } from './monitoring';
@@ -40,10 +40,28 @@ export async function operations(sql: postgres.Sql, options: Directory, scalable
   if (req.method === 'GET') {
     const ids = options.users.map(u => u.id);
     const runtimes = await sql`SELECT r.owner,enabled,label,coalesce(enabled AND seen>now()-interval '2 minutes',false) AS online,
-      sleeping,waking,polls,sleeping_polls,paused,checked,next_due,selected,provider_id,provider_revision,endpoint,cpu_limit,memory_limit,metrics,
+      managed_web,sleeping,waking,polls,sleeping_polls,paused,checked,next_due,selected,provider_id,provider_revision,endpoint,cpu_limit,memory_limit,metrics,
       c.intent || jsonb_build_object('operationId',c.id,'state',${visibleState(sql)}) AS change
       FROM lobster_accounts JOIN lobster_runtimes r USING(owner) LEFT JOIN lobster_changes c ON c.id=r.change_id
       WHERE r.owner IN ${sql(ids)} ORDER BY r.owner`;
+    if (runtimes.some(row => row.managed_web && row.metrics)) {
+      const usage = await sql`SELECT owner,spec->>'model' AS model,sum(actual_input)::float8 AS input,
+        sum(actual_output)::float8 AS output,count(*)::int AS calls,
+        CASE WHEN bool_and(spec->'price'->>'input' IS NOT NULL) THEN sum(
+          actual_input*(spec->'price'->>'input')::float8 + actual_output*(spec->'price'->>'output')::float8
+        )/1000000 END AS usd
+        FROM lobster_model_calls WHERE measured_at>=now()-interval '24 hours' AND owner IN ${sql(ids)}
+        GROUP BY owner,spec->>'model'`;
+      const byOwner = new Map<string, Metrics['usage']>();
+      for (const { owner, model, input, output, calls, usd } of usage) {
+        const items = byOwner.get(owner) ?? [];
+        items.push({ model, input, output, calls, usd: usd ?? undefined });
+        byOwner.set(owner, items);
+      }
+      for (const row of runtimes) {
+        if (row.managed_web && row.metrics) row.metrics.usage = byOwner.get(row.owner) ?? [];
+      }
+    }
     const events = await sql`SELECT actor,action,target,at FROM lobster_audit ORDER BY id DESC LIMIT 100`;
     const providers = await sql`SELECT id,name,endpoint,models,revision FROM lobster_providers ORDER BY name,id`;
     const { dispatch,services,alerts,at,pending,limits } = await sample(true);

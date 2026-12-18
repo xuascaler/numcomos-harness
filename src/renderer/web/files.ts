@@ -76,6 +76,7 @@ const errors: Record<string, string> = {
   [AgentError.Auth]: 'webModelFailed', [AgentError.Network]: 'webNetwork',
   [AgentError.InvalidConfig]: 'webModelFailed', [AgentError.Busy]: 'webBusy',
   [AgentError.RateLimit]: 'webRateLimited', [AgentError.DshUnavailable]: 'webDshUnavailable',
+  [AgentError.Budget]: 'webModelBudget',
   [AgentError.OfficeTimeout]: 'webOfficeTimeout', [AgentError.Expired]: 'coworkApprovalExpired',
 };
 

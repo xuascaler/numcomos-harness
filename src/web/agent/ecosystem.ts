@@ -16,9 +16,9 @@ const MAX_CHANGES = 200;
 // Never expose the process token to application JS, persistent links, or storage.
 // Only the native DSH server handles browser login and sets its own cookie.
 export class DshViewTickets {
-  private readonly pending = new Map<string, { host: Host; target: string; expires: number; origin: string }>();
+  private readonly pending = new Map<string, { host: Host; target: string; expires: number; origin: string; session?: string }>();
 
-  issue(host: Host, origin: string) {
+  issue(host: Host, origin: string, session?: string) {
     const target = host.getAuthenticatedWebUrl();
     if (!target || !host.isReady()) throw new Error('DSH unavailable');
     const url = new URL(target);
@@ -30,13 +30,13 @@ export class DshViewTickets {
     for (const [key, item] of this.pending) if (item.expires <= now) this.pending.delete(key);
     if (this.pending.size >= MAX_TICKETS) this.pending.delete(this.pending.keys().next().value!);
     const path = DshView.TicketPrefix + randomUUID();
-    this.pending.set(path, { host, target, expires: now + LAUNCH_TTL, origin });
+    this.pending.set(path, { host, target, expires: now + LAUNCH_TTL, origin, session });
     return { path };
   }
 
-  consume(url: URL) {
+  consume(url: URL, session?: string) {
     const ticket = this.pending.get(url.pathname);
-    if (!ticket || ticket.origin !== url.origin || url.search) return;
+    if (!ticket || ticket.session !== session || ticket.origin !== url.origin || url.search) return;
     this.pending.delete(url.pathname);
     if (ticket.expires > Date.now() && ticket.host.isReady() && ticket.host.getAuthenticatedWebUrl() === ticket.target) {
       return ticket.target;

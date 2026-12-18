@@ -10,6 +10,7 @@ import { getProviderDisplayName } from '../config';
 import { i18nService } from '../services/i18n';
 import { apiJson, postJson } from './api';
 import { enterprise } from './enterpriseHost';
+import { managedOwner } from './managed';
 import { getWebModel, refreshWebModel, WEB_MODEL_UPDATED } from './modelStore';
 
 export { DeleteProviderConfirmDialog } from '../components/settings/ModelSettingsSection';
@@ -120,8 +121,8 @@ export default function ModelSettings(props: ModelSettingsSectionProps) {
     window.addEventListener(WEB_MODEL_UPDATED, refresh);
     return () => window.removeEventListener(WEB_MODEL_UPDATED, refresh);
   }, []);
-  if (enterprise) return <section className="space-y-2 p-4">
-    <h3 className="font-medium">{enterprise.model}</h3>
+  if (enterprise || managedOwner) return <section className="space-y-2 p-4">
+    <h3 className="font-medium">{enterprise?.model || settings?.model}</h3>
     <p className="text-sm text-secondary">{t('webServerModels')}</p>
   </section>;
   if (settings?.storage === WebModelStorage.Locked) return <UnlockSettings />;

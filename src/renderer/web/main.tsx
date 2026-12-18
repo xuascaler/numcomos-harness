@@ -5,6 +5,7 @@ import { listAgents } from './agents';
 import { bindAgent } from './api';
 import { installBrowserBridge } from './browserBridge';
 import { bindEnterprise } from './enterpriseHost';
+import { watchManagedSession } from './managed';
 import { notifyMcpChanged } from './mcp';
 import { notifySkillsChanged } from './skills';
 
@@ -21,6 +22,7 @@ async function startWebApp(host?: EnterpriseHost) {
   await import('../main');
 }
 async function boot() {
+  watchManagedSession();
   if (import.meta.env.MODE !== 'enterprise') return startWebApp();
   await import('./enterprise.css');
   const path = '/app.js';

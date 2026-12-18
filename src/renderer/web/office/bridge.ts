@@ -15,6 +15,7 @@ import { OFFICE_HEARTBEAT_MS } from '../../../web/office/constants';
 import { agentCwd, getAgentId, getCurrentSession } from '../api';
 import { enterprise } from '../enterpriseHost';
 import { relativePath, virtualPath } from '../files';
+import { managedOwner } from '../managed';
 import { connectOfficeEditors } from './online';
 import { officeHttp } from './transport';
 
@@ -110,7 +111,7 @@ export function createOfficeBridge(): OfficeBridges {
     [OfficeEditorId.Slides]: fileBridge<SlidesPackageInfo>(OfficeEditorId.Slides),
   };
   if (typeof BroadcastChannel !== 'undefined') changes = new BroadcastChannel(
-    enterprise ? 'lobster-office-files:' + enterprise.scope : 'lobster-office-files');
+    enterprise || managedOwner ? 'lobster-office-files:' + (enterprise?.scope ?? managedOwner) : 'lobster-office-files');
   if (enterprise) return office;
   if (typeof window.WebSocket === 'function') registerEditors ??= connectOfficeEditors(sessions);
   window.setInterval(() => {

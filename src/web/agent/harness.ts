@@ -76,6 +76,7 @@ type McpPort = Pick<ReturnType<typeof createMcpApi>, 'listTools' | 'callTool'>;
 
 function classify(error: unknown): AgentError {
   const text = String(error);
+  if (text.includes(AgentError.Budget) || /\b402\b|payment.required/i.test(text)) return AgentError.Budget;
   if (/401|403|api.key|unauthorized/i.test(text)) return AgentError.Auth;
   if (/429|rate.limit/i.test(text)) return AgentError.RateLimit;
   return AgentError.Provider;
@@ -544,11 +545,11 @@ export class Harness {
     }
   }
 
-  async openEcosystem(config: ModelConfig, origin: string) {
+  async openEcosystem(config: ModelConfig, origin: string, session?: string) {
     return this.coordinator.synchronize(async () => {
       await this.sync(config, undefined, this.skills.list());
       this.coordinator.viewEnabled = true;
-    }).then(() => this.coordinator.tickets.issue(this.host, origin));
+    }).then(() => this.coordinator.tickets.issue(this.host, origin, session));
   }
 
   async refreshEcosystem(config: ModelConfig) {

@@ -11,6 +11,9 @@
 !public/**
 !patches/**
 !src/**
+!SKILLs/**
+SKILLs/**/node_modules/**
+SKILLs/**/.env*
 !apps/web/renderer.ts
 !scripts/build-dsh-runtime.cjs
 !scripts/dsh-tar.cjs
@@ -24,3 +27,4 @@
 !apps/web/ui/*
 !apps/web/deploy/nginx.conf
 !dsh-bundles/lobsterai-host/**
+!dsh-bundles/lobsterai-channels/**

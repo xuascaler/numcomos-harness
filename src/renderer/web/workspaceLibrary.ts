@@ -12,6 +12,7 @@ import type {
 import { agentCwd, getAgentId } from './api';
 import { enterprise } from './enterpriseHost';
 import { directory, errorMessage, t, virtualPath } from './files';
+import { managedOwner } from './managed';
 import { saveFileCopy } from './workspaceDialog';
 
 const ok = <T>(data: T) => ({ success: true, data } as const);
@@ -26,7 +27,7 @@ async function itemIdForPath(path: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-const starKey = (id: string) => 'lobster-web-stars:' + (enterprise ? enterprise.scope + ':' : '') + id;
+const starKey = (id: string) => 'lobster-web-stars:' + (enterprise || managedOwner ? (enterprise?.scope ?? managedOwner) + ':' : '') + id;
 function favorites(agentId: string): string[] {
   const data = localStorage.getItem(starKey(agentId));
   try { return data ? JSON.parse(data) : []; } catch { return []; }

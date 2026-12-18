@@ -10,9 +10,11 @@ import { hydrateStoredConfig, markCurrentProviderModelMigrationsApplied } from '
 import { apiJson, postJson } from './api';
 import { loadBrowserPreferences, saveBrowserPreferences } from './browse';
 import { enterprise } from './enterpriseHost';
+import { managedOwner } from './managed';
 import type { Catalog } from './protocol';
 
-const storageKey = (key: string) => (enterprise ? 'lobster-server:' + enterprise.scope + ':' : 'lobster-local:') + key;
+const storageKey = (key: string) => (enterprise || managedOwner
+  ? 'lobster-server:' + (enterprise?.scope ?? managedOwner) + ':' : 'lobster-local:') + key;
 const secret = /api[_-]?key|token|password|secret|^key$/i;
 const inMemory = new Map<string, unknown>();
 export const WEB_MODEL_UPDATED = 'lobster-web-model-updated';
@@ -168,7 +170,7 @@ export const webStore = {
     if (!enterprise && key === CONFIG_KEYS.APP_CONFIG) {
       const next = value as AppConfig;
       const previous = read(key) as AppConfig | null;
-      if (previous) await saveProviders(next, previous);
+      if (previous && !managedOwner) await saveProviders(next, previous);
       await saveBrowserPreferences(next.browserWebAccess, previous?.browserWebAccess);
     }
     const local = key === CONFIG_KEYS.APP_CONFIG

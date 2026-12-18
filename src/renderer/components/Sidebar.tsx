@@ -1,6 +1,7 @@
-import { ArrowTopRightOnSquareIcon, ExclamationTriangleIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
+import { ArrowRightOnRectangleIcon, ArrowTopRightOnSquareIcon, ExclamationTriangleIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
 import { AgentId } from '@shared/agent';
 import { ENABLE_EXPERT_PLAZA_UI, ENABLE_MOBILE_REMOTE_AND_CLOUD_SYNC } from '@shared/featureFlags';
+import { ManagedWeb } from '@shared/localWeb/managed';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 
@@ -31,6 +32,7 @@ import { MainView } from '../types/navigation';
 import { getAgentDisplayNameById } from '../utils/agentDisplay';
 import { enterprise } from '../web/enterpriseHost';
 import { EnterpriseSlot } from '../web/EnterpriseSlot';
+import { managedOwner } from '../web/managed';
 import { getAccountConnectionState } from './accountConnectionState';
 import {
   type AgentSidebarBatchItem,
@@ -995,6 +997,17 @@ const Sidebar: React.FC<SidebarProps> = ({
             <span className="min-w-0 truncate">{i18nService.t('librarySidebarTitle')}</span>
           </button>}
           <EnterpriseSlot name={Slot.sidebar} />
+          {managedOwner && <a className={sidebarNavItemClassName} href={ManagedWeb.Center}>
+            <PuzzlePieceIcon className={sidebarNavIconClassName} />
+            <span className="min-w-0 truncate">{i18nService.t('webManagedCenter')}</span>
+          </a>}
+          {managedOwner && <form method="post" action={ManagedWeb.Logout}>
+            <input type="hidden" name="account" value={managedOwner} />
+            <button className={sidebarNavItemClassName} type="submit">
+              <ArrowRightOnRectangleIcon className={sidebarNavIconClassName} />
+              <span className="min-w-0 truncate">{i18nService.t('webSignOut')} · {managedOwner}</span>
+            </button>
+          </form>}
           {!enterprise && isLocalWeb() && (
             <button
               type="button"

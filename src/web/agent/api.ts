@@ -11,6 +11,7 @@ import { CoworkSteerStatus } from '../../shared/cowork/steer';
 import { DshDeliveryOutcome } from '../../shared/dshEngine/hostConstants';
 import { DshView } from '../../shared/localWeb/constants';
 import { WEB_IMAGE_EDIT_ROUTE } from '../../shared/localWeb/imageEditing';
+import { ManagedWeb } from '../../shared/localWeb/managed';
 import { TRANSCRIBE_ROUTE, WEB_DECISION_ROUTE } from '../../shared/localWeb/models';
 import { officeEditorForPath } from '../../shared/office/editors';
 import { ModelThinkingLevel } from '../../shared/providers/modelThinking';
@@ -90,7 +91,7 @@ export function createAgentApi(root: string, options: AgentOptions = {
   const service = options.coordinator ?? standalone;
   const directory = options.preferencesDir ?? options.dataDir;
   const settings = profiles.get(service) ?? {
-    config: initialConfig(directory), directory, users: 0, running: 0,
+    config: options.managedModel ?? initialConfig(directory), directory, users: 0, running: 0,
     mcp: createMcpApi(options.sharedDataDir ?? options.dataDir),
   };
   profiles.set(service, settings);
@@ -230,12 +231,16 @@ export function createAgentApi(root: string, options: AgentOptions = {
     const path = new URL(request.url).pathname;
     const method = request.method;
     const { config } = settings;
+    if (options.managedModel && (path === AgentRoute.ExportProviders || path === AgentRoute.ModelRequest ||
+      path === WEB_DECISION_ROUTE || (path === AgentRoute.Config && method !== RequestMethod.Read))) {
+      return fail(AgentError.InvalidConfig, 403);
+    }
     if (path === DshView.Route) {
       if (method !== RequestMethod.Write) return fail(AgentError.InvalidInput, 405);
       const input = await readJSON(request);
       if (!input || Object.keys(input).length) return fail(AgentError.InvalidInput);
       try {
-        const launch = await harness.openEcosystem(config, new URL(request.url).origin);
+        const launch = await harness.openEcosystem(config, new URL(request.url).origin, request.headers.get(ManagedWeb.Binding) ?? undefined);
         return Response.json(launch, { headers: { 'cache-control': 'no-store' } });
       } catch {
         console.warn('[WebAgent] DSH view unavailable');
@@ -445,6 +450,7 @@ export function createAgentApi(root: string, options: AgentOptions = {
     finally { pending.delete(work); }
   };
   return Object.assign(handle, {
+    mcpCount: mcp.activeCount,
     close, forgetDocument, runTask, inbox, isRunning: (agentId: string) => (agentId === options.agentId && running.size > 0)
       || [...running.keys()].some(id => !!db.prepare('SELECT 1 FROM subagent_runs WHERE parent_session_id=? AND agent_id=? AND status=?')
         .get(id, agentId, Status.Running)),

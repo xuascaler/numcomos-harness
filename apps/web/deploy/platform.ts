@@ -4,6 +4,7 @@ import { parseEnv } from 'node:util';
 
 import { parseAllDocuments, stringify } from 'yaml';
 
+import { ManagedWeb, publicOrigin } from '../../../src/shared/localWeb/managed.ts';
 import { hash, owners, service } from '../api/tenants.ts';
 
 const Command = { init: 'init', add: 'add', compose: 'compose', cluster: 'cluster' } as const;
@@ -45,12 +46,20 @@ if (command === Command.init || command === Command.add) {
 const config = parseEnv(readFileSync(platformFile, 'utf8'));
 const tenants = owners(config.PLATFORM_USERS ?? '');
 const names = tenants.map(u => service(u.id));
-const targets = { web: 'frontend', api: 'backend', control: 'control' } as const;
+const managed = config.LOBSTER_WEB_MANAGED === '1';
+const origin = managed ? publicOrigin(config.PUBLIC_ORIGIN ?? '').origin : '';
+const port = managed ? ManagedWeb.Port : 8080;
+const targets = { web: 'frontend', api: managed ? 'managed' : 'backend', control: 'control' } as const;
+function runtimeEnv(id: string): Record<string, string> {
+  return managed ? { RUNTIME_OWNER: id, PUBLIC_ORIGIN: origin, LOBSTER_WEB_MANAGED: '1', MODEL_CONTROL_URL: 'http://lobster-api:8080' }
+    : { RUNTIME_OWNER: id, MODEL_CONTROL_URL: 'http://lobster-api:8080' };
+}
 function compose() {
   const build = (target: string) => ({ context: '../..', dockerfile: 'apps/web/Dockerfile', target });
   const manager = {
     build: build(targets.control), env_file: ['./private/platform.env'], restart: 'unless-stopped',
     depends_on: { database: { condition: 'service_healthy' } },
+    ...(managed && { networks: ['default', ...names] }),
   };
   return {
     services: {
@@ -59,20 +68,22 @@ function compose() {
         volumes: ['platform-db:/var/lib/postgresql/data'],
         healthcheck: { test: ['CMD', 'pg_isready', '-U', 'postgres'], interval: '3s', retries: 20 },
       },
-      'lobster-api': manager,
+      'lobster-api': managed ? { ...manager, ports: ['127.0.0.1:8080:8080'] } : manager,
       'lobster-scheduler': { ...manager, command: ['--scheduler'] },
-      'lobster-web': { build: build(targets.web), restart: 'unless-stopped',
-        ports: ['127.0.0.1:8080:8080'], depends_on: ['lobster-api'] },
+      ...(!managed && { 'lobster-web': { build: build(targets.web), restart: 'unless-stopped',
+        ports: ['127.0.0.1:8080:8080'], depends_on: ['lobster-api'] } }),
       ...Object.fromEntries(tenants.map(({ id }) => {
         const name = service(id);
         return [name, {
           build: build(targets.api), restart: 'unless-stopped', stop_grace_period: '200s',
-          env_file: ['./private/' + name + '.env'], environment: { RUNTIME_OWNER: id, MODEL_CONTROL_URL: 'http://lobster-api:8080' },
+          env_file: ['./private/' + name + '.env'], environment: runtimeEnv(id),
+          ...(managed && { networks: [name] }),
           volumes: [name + ':/data'], read_only: true, tmpfs: ['/tmp'],
         }];
       })),
     },
     volumes: Object.fromEntries(['platform-db', ...names].map(name => [name, {}])),
+    ...(managed && { networks: Object.fromEntries(['default', ...names].map(name => [name, {}])) }),
   };
 }
 
@@ -142,10 +153,10 @@ function cluster() {
       resourceNames: names, verbs: ['patch'] }] },
     { ...rbac, kind: 'RoleBinding', subjects: [{ kind: 'ServiceAccount', name: account }],
       roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: account } },
-    template('Service', 'lobster-web', 'lobster-web'),
+    ...(!managed ? [template('Service', 'lobster-web', 'lobster-web')] : []),
     template('Service', 'lobster-api'),
   ];
-  replicated('lobster-web', 'WEB_REPLICAS', 'lobster-web');
+  if (!managed) replicated('lobster-web', 'WEB_REPLICAS', 'lobster-web');
   const operator = 'lobster-operator';
   if (configurable) {
     const metadata = { name: operator };
@@ -186,13 +197,23 @@ function cluster() {
       docs.push({ apiVersion: 'v1', kind: 'Secret', metadata: { name: override }, type: 'Opaque' });
       worker.envFrom.push({ secretRef: { name: override } });
     }
-    worker.env = [{ name: 'RUNTIME_OWNER', value: id }, { name: 'MODEL_CONTROL_URL', value: 'http://lobster-api:8080' }];
-    docs.push(template('PersistentVolumeClaim', name, 'lobster-history'), template('Service', name), deployment,
+    worker.env = Object.entries(runtimeEnv(id)).map(([name, value]) => ({ name, value }));
+    const userService = template('Service', name);
+    if (managed) {
+      deployment.spec.replicas = 0;
+      worker.image = registry + '/lobster-local-web:' + tag;
+      worker.ports = [{ containerPort: port }];
+      for (const probe of [worker.startupProbe, worker.readinessProbe, worker.livenessProbe]) {
+        probe.httpGet.port = port;
+      }
+      userService.spec.ports = [{ port, targetPort: port }];
+    }
+    docs.push(template('PersistentVolumeClaim', name, 'lobster-history'), userService, deployment,
       { apiVersion: 'networking.k8s.io/v1', kind: 'NetworkPolicy', metadata: { name },
         spec: { podSelector: { matchLabels: { app: name } }, policyTypes: ['Ingress'],
           ingress: [{ from: [{ podSelector: { matchExpressions: [
             { key: 'app', operator: 'In', values: ['lobster-api', 'lobster-scheduler'] },
-          ] } }], ports: [{ protocol: 'TCP', port: 8080 }] }] } });
+          ] } }], ports: [{ protocol: 'TCP', port }] }] } });
   }
   return docs;
 }

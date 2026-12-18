@@ -23,6 +23,9 @@ export async function provisionBudgets(tx: Tx) {
   await tx`CREATE TABLE IF NOT EXISTS lobster_model_calls(id uuid PRIMARY KEY,owner text NOT NULL,team text NOT NULL,
     provider text NOT NULL,spec jsonb NOT NULL,expires timestamptz NOT NULL,settled boolean NOT NULL DEFAULT false)`;
   await tx`CREATE INDEX IF NOT EXISTS model_expiry ON lobster_model_calls(expires)`;
+  await tx`ALTER TABLE lobster_model_calls ADD COLUMN IF NOT EXISTS measured_at timestamptz,
+    ADD COLUMN IF NOT EXISTS actual_input bigint, ADD COLUMN IF NOT EXISTS actual_output bigint`;
+  await tx`CREATE INDEX IF NOT EXISTS model_usage_time ON lobster_model_calls(measured_at) WHERE measured_at IS NOT NULL`;
   await tx`CREATE TABLE IF NOT EXISTS lobster_bills(day text,owner text,team text,provider text,model text,
     input bigint NOT NULL,output bigint NOT NULL,micros bigint NOT NULL,calls bigint NOT NULL,
     estimated bigint NOT NULL,failures bigint NOT NULL,unpriced bigint NOT NULL,
@@ -125,7 +128,9 @@ export async function settle(tx: Tx, owner: string, data: Record<string, unknown
   const measured = input !== undefined || output !== undefined;
   if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) || typeof failed !== 'boolean'
     || (measured && (!amount(input) || !amount(output)))) return 400;
-  const [call] = await tx<{ spec: Charge }[]>`UPDATE lobster_model_calls SET settled=true
+  const [call] = await tx<{ spec: Charge }[]>`UPDATE lobster_model_calls SET settled=true,
+    measured_at=CASE WHEN ${measured && !failed} THEN clock_timestamp() END,
+    actual_input=${measured ? Number(input) : null}, actual_output=${measured ? Number(output) : null}
     WHERE owner=${owner} AND id=${id} AND NOT settled RETURNING spec`;
   if (!call) return 204; // Duplicate receipts never change totals.
   const row = call.spec;
