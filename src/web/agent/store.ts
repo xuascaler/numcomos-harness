@@ -48,6 +48,7 @@ export interface AgentOptions {
   preferencesDir?: string;
   skillsDir?: string;
   managedModel?: import('./config').ModelConfig;
+  managedMedia?: import('../media/managed').ManagedMedia;
 }
 
 type Row = AgentSessionSummary & { createdAt: number; nativeId: string | null; scheduled: number; permissionPreset: string | null };

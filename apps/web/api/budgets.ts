@@ -11,7 +11,7 @@ type Reply = (status: number, data?: object) => void;
 type Policy = { revision: number; rules: BudgetRule[] };
 type Price = { input: number; output: number };
 type Charge = { owner: string; team: string; provider: string; model: string; day: string; price: Price | null;
-  input: number; output: number; micros: number };
+  input: number; output: number; micros: number; media?: boolean };
 const name = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 256 && !/[\r\n]/.test(v);
 const amount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 1e9;
 const priced = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100000;
@@ -99,17 +99,20 @@ async function allow(tx: Tx, rule: BudgetRule, row: Charge) {
 }
 
 // Reserve before contacting a provider. Concurrent controllers lock only matching policy scopes.
-export async function reserve(tx: Tx, owner: string, data: Record<string, unknown>) {
+export async function reserve(tx: Tx, owner: string, data: Record<string, unknown>, mediaMicros?: number) {
   const { provider, model, input, output } = data;
   const price = data.price as Price | null;
-  if (!name(provider) || !name(model) || !amount(input) || !amount(output) || output === 0 ||
+  const media = mediaMicros !== undefined;
+  if (!name(provider) || !name(model) || !amount(input) || !amount(output) || (!media && output === 0) ||
+    (media && (!amount(mediaMicros) || input !== 0 || output !== 0)) ||
     (price !== null && (!priced(price?.input) || !priced(price?.output)))) return { status: 400 };
   if (!(await tx`SELECT 1 FROM lobster_accounts WHERE owner=${owner} AND enabled FOR SHARE`).length) return { status: 403 };
   const [{ rules }] = await tx<Policy[]>`SELECT rules FROM lobster_policy WHERE id=1 FOR SHARE`;
   const team = rules.find(rule => rule.scope === Scope.team && rule.members?.includes(owner))?.name ?? '';
   const row: Charge = { owner, provider, team, model, day: stamp(), input, output,
     price: price && { input: price.input, output: price.output },
-    micros: price ? Math.ceil(input * price.input + output * price.output) : 0 };
+    micros: mediaMicros ?? (price ? Math.ceil(input * price.input + output * price.output) : 0),
+    ...(media && { media: true }) };
   const matched = rules.filter(rule => matchesRule(rule, row));
   for (const rule of matched) {
     await tx`SELECT pg_advisory_xact_lock(185320619,hashtext(${JSON.stringify([rule.scope, rule.name])}))`;
@@ -118,9 +121,18 @@ export async function reserve(tx: Tx, owner: string, data: Record<string, unknow
   }
   const id = randomUUID();
   await tx`INSERT INTO lobster_model_calls(id,owner,team,provider,spec,expires)
-    VALUES(${id},${owner},${team},${provider},${tx.json(row)},clock_timestamp()+interval '210 seconds')`;
+    VALUES(${id},${owner},${team},${provider},${tx.json(row)},
+      CASE WHEN ${media} THEN 'infinity'::timestamptz ELSE clock_timestamp()+interval '210 seconds' END)`;
   await updateBill(tx, row, 1, 1, 0, Number(!price));
   return { status: 200, id, capped: matched.some(r => r.dayTokens || r.monthTokens || r.dayUsd || r.monthUsd) };
+}
+
+// Only the durable queue may settle fixed-price jobs. A model receipt cannot refund them.
+export async function finishMedia(tx: Tx, owner: string, id: string, charged: boolean, failed: boolean) {
+  const [call] = await tx<{ spec: Charge }[]>`UPDATE lobster_model_calls SET settled=true,expires=now()
+    WHERE owner=${owner} AND id=${id} AND NOT settled AND spec ? 'media' RETURNING spec`;
+  if (!call) throw new Error('Missing media reservation');
+  await updateBill(tx, { ...call.spec, micros: charged ? 0 : -call.spec.micros }, 0, -1, Number(failed), 0);
 }
 
 export async function settle(tx: Tx, owner: string, data: Record<string, unknown>) {
@@ -131,7 +143,7 @@ export async function settle(tx: Tx, owner: string, data: Record<string, unknown
   const [call] = await tx<{ spec: Charge }[]>`UPDATE lobster_model_calls SET settled=true,
     measured_at=CASE WHEN ${measured && !failed} THEN clock_timestamp() END,
     actual_input=${measured ? Number(input) : null}, actual_output=${measured ? Number(output) : null}
-    WHERE owner=${owner} AND id=${id} AND NOT settled RETURNING spec`;
+    WHERE owner=${owner} AND id=${id} AND NOT settled AND NOT (spec ? 'media') RETURNING spec`;
   if (!call) return 204; // Duplicate receipts never change totals.
   const row = call.spec;
   const actual = measured ? Number(input) : row.input;

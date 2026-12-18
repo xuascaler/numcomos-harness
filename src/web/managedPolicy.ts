@@ -4,10 +4,12 @@ import { statfsSync } from 'node:fs';
 import { modelGateway } from '../../apps/web/api/modelGateway';
 import type { Metrics } from '../../apps/web/contract';
 import { ManagedWeb as M } from '../shared/localWeb/managed';
+import { Media, type MediaModel } from '../shared/localWeb/media';
 import type { ModelConfig } from './agent/config';
+import type { ManagedMedia } from './media/managed';
 
 type Pin = { slug: string; version: string; content: string; digest: string };
-type Policy = { owner: string; paused: boolean; selected: string | null; skills: Pin[] };
+type Policy = { owner: string; paused: boolean; selected: string | null; skills: Pin[]; media?: MediaModel[] };
 export type ManagedPolicy = Awaited<ReturnType<typeof managedPolicy>>;
 
 export function sharedInstructions(pins: Pin[]) {
@@ -34,6 +36,23 @@ export async function managedPolicy(env: NodeJS.ProcessEnv) {
   const models = primary ? [...new Set([primary, ...(env.MODEL_ALLOWLIST ?? '').split(',').map(id => id.trim()).filter(Boolean)])] : [];
   const model: ModelConfig = { model: primary, models, baseUrl: 'https://unconfigured.invalid/v1', apiKey: '' };
   let paused = true;
+  let catalog: MediaModel[] = [];
+  const media: ManagedMedia = {
+    models: () => paused ? [] : catalog,
+    async request(query, signal, body) {
+      if (paused) throw new Error('Managed runtime paused');
+      const response = await fetch(new URL(Media.Internal + query, control), {
+        method: body ? 'POST' : 'GET', redirect: 'error', body: body && JSON.stringify(body),
+        headers: { authorization: 'Bearer ' + token, [M.Owner]: owner, 'Content-Type': 'application/json' },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('Media request refused');
+      }
+      return response.json();
+    },
+  };
   let pending: Promise<string> | undefined;
   function refresh() {
     return pending ??= (async () => {
@@ -48,6 +67,7 @@ export async function managedPolicy(env: NodeJS.ProcessEnv) {
       const instructions = sharedInstructions(policy.skills);
       model.model = policy.selected && models.includes(policy.selected) ? policy.selected : primary;
       paused = policy.paused;
+      catalog = policy.media ?? [];
       return instructions;
     })().catch(error => { paused = true; throw error; }).finally(() => { pending = undefined; });
   }
@@ -79,5 +99,5 @@ export async function managedPolicy(env: NodeJS.ProcessEnv) {
     };
     return { model: model.model, defaultModel: primary, paused, metrics };
   }
-  return { model, report, paused: () => paused, close() { clearInterval(timer); gateway?.close(); } };
+  return { model, media, report, paused: () => paused, close() { clearInterval(timer); gateway?.close(); } };
 }

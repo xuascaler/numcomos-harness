@@ -34,7 +34,7 @@ function validate(bytes: Uint8Array) {
   return mime;
 }
 
-async function loadReference(turn: Omit<ImageTurn, 'approve'>, name: string) {
+export async function loadReference(turn: Omit<ImageTurn, 'approve'>, name: string) {
   const attached = turn.attachments?.find(item => item.name === name || item.localPath === name);
   if (attached?.base64Data) return Buffer.from(attached.base64Data, 'base64');
   const ref = isAbsolute(name) ? relative(turn.cwd, name).split(sep).join('/') : name;

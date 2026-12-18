@@ -43,11 +43,11 @@ export async function audit(tx: postgres.Sql | postgres.TransactionSql, actor: s
 }
 
 export class Invalid extends Error {}
-export async function input(req: IncomingMessage) {
+export async function input(req: IncomingMessage, limit = 65536) {
   const parts = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    if ((bytes += chunk.length) > 65536) throw new Invalid();
+    if ((bytes += chunk.length) > limit) throw new Invalid();
     parts.push(chunk);
   }
   const data = JSON.parse(Buffer.concat(parts).toString());

@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import postgres from 'postgres';
 
 import { ManagedWeb } from '../../../src/shared/localWeb/managed';
+import { Media } from '../../../src/shared/localWeb/media';
 import { type Metrics, Observe, Ops, Route } from '../contract';
 import { notifier } from './alerts';
 import { modelReceipt, provisionBudgets, resources } from './budgets';
@@ -12,6 +13,9 @@ import { audit, center, type Directory, installed, migrate } from './center';
 import { claimBatch, provisionDispatch } from './dispatch';
 import type { Scale } from './kubernetes';
 import { managedGateway } from './managedGateway';
+import { catalog, type MediaOptions, provisionMedia } from './media/catalog';
+import { tick as runMedia } from './media/queue';
+import { mediaRequest } from './media/service';
 import { monitorAlerts,provisionMonitor } from './monitorAlerts';
 import { sampler, type Thresholds,thresholds } from './monitoring';
 import { observation, observe } from './observations';
@@ -26,6 +30,7 @@ import { provisionPlugins, sharedPlugins } from './uiPlugins';
 
 type Options = Directory & {
   managedOrigin?: string;
+  media?: MediaOptions;
   metricsToken?: string;
   thresholds?: Thresholds;
   database: string;
@@ -50,6 +55,8 @@ export async function platform(options: Options) {
   const sso = singleSignOn(sql, options.oidc);
   const directory = center(sql, options, !!options.managedOrigin);
   const owners = options.users.map(user => user.id);
+  const media = options.media ?? { endpoints: [], downloads: [] };
+  const mediaTick = async () => { if (options.managedOrigin) await runMedia(sql, media, owners); };
   const byId = new Map(options.users.map(user => [user.id, user]));
   const notify = notifier(sql, options.webhook);
   const monitor = sampler(sql, owners, limits);
@@ -74,6 +81,7 @@ export async function platform(options: Options) {
     await provision(tx);
     await provisionDispatch(tx);
     await provisionBudgets(tx);
+    if (options.managedOrigin) await provisionMedia(tx);
     await provisionPlugins(tx);
     await provisionPluginHealth(tx);
     await provisionHealth(tx);
@@ -255,16 +263,25 @@ export async function platform(options: Options) {
         return reply(200);
       }
       const route = path.split('?')[0];
-      if (route === Route.reservation || route === Route.settlement || (gateway && path === ManagedWeb.Policy)) {
+      if (route === Route.reservation || route === Route.settlement ||
+        (gateway && (path === ManagedWeb.Policy || route === Media.Internal))) {
         const owner = req.headers['x-runtime-owner'];
         const worker = typeof owner === 'string' ? byId.get(owner) : undefined;
         if (!worker || hash(req.headers.authorization ?? '') !== hash('Bearer ' + worker.workerToken)) return reply(401);
+        if (route === Media.Internal) {
+          return await mediaRequest(sql, media, owners, worker.id, req, res, async tx => {
+            const [row] = await tx`SELECT 1 FROM lobster_accounts WHERE owner=${worker.id} AND enabled FOR SHARE`;
+            return !!row;
+          }, reply);
+        }
         if (route === ManagedWeb.Policy) {
           if (req.method !== 'GET') return reply(405);
           const snapshot = await sql.begin(async tx => {
             const [row] = await tx`SELECT selected,paused FROM lobster_runtimes JOIN lobster_accounts USING(owner)
               WHERE owner=${worker.id} AND enabled FOR SHARE`;
-            return row && { ...row, owner: worker.id, skills: await installed(tx, worker.id) };
+            const models = row ? await catalog(tx, media, worker.id) : [];
+            return row && { ...row, owner: worker.id, skills: await installed(tx, worker.id),
+              ...(models.length > 0 && { media: models }) };
           });
           return snapshot ? reply(200, snapshot) : reply(403);
         }
@@ -289,6 +306,12 @@ export async function platform(options: Options) {
       const user = options.users.find(item => item.id === account?.owner);
       if (!user || !account) return reply(401);
       if (req.headers['x-lobster-account'] && req.headers['x-lobster-account'] !== user.id) return reply(401);
+      if (gateway && (route === Media.Api || route === Media.Asset || route === Media.Admin)) {
+        if (route === Media.Admin && !account.admin) return reply(403);
+        const authorize = route === Media.Admin ? directory.verifyAdmin : directory.verifyMember;
+        return await mediaRequest(sql, media, owners, user.id, req, res,
+          tx => authorize(tx, req, sso.session(req), user.id), reply);
+      }
       if (path === Route.signIn && req.method === 'POST' && req.headers.authorization) {
         await audit(sql, account.owner, Ops.login, account.owner);
         return reply(200);
@@ -376,7 +399,7 @@ export async function platform(options: Options) {
   if (gateway) server.on('upgrade', gateway.upgrade);
   const health = instanceHealth(sql);
   const drain = () => gateway?.close();
-  return { server, tick, dispatch, notify, report, pulse: health.pulse, drain, close: async () => {
+  return { server, tick, mediaTick, dispatch, notify, report, pulse: health.pulse, drain, close: async () => {
     drain();
     await health.leave().catch(() => {});
     await sql.end({ timeout: 10 });

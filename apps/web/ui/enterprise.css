@@ -1,3 +1,12 @@
+.media-admin { display:grid; gap:16px; padding:16px 0; overflow:auto }
+.media-admin header, .media-admin article { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px }
+.media-admin article { padding:12px; border-radius:10px; background:var(--rail,#f6f7f9) }
+.media-admin small { display:block; overflow-wrap:anywhere; margin-top:4px }
+.media-admin form fieldset { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:12px; align-items:end; border:1px solid #8884; padding:16px }
+.media-admin form label { display:grid; gap:6px; text-align:start }
+.media-admin form input:not([type=checkbox]),.media-admin select { width:100%; min-width:0; box-sizing:border-box }
+.media-admin table { text-align:start; width:100% }
+.media-admin th, .media-admin td { text-align:start; padding:8px; border-bottom:1px solid #8883 }
 :host {
   --paper:var(--lobster-background,#fff); --rail:var(--lobster-surface-raised,#f6f7f9);
   --chip:var(--lobster-surface-raised,#edf0f4); --ink:var(--lobster-foreground,#21262f);

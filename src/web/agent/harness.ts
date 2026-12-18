@@ -16,6 +16,7 @@ import { resolveDshReasoningEffort } from '../../main/libs/dsh/dshProviderSync';
 import { AgentModelSelectionMode } from '../../shared/agent/constants';
 import { DECISION_EVALUATE_TOOL_NAME } from '../../shared/decisionModel/constants';
 import { DSH_AGENT_RULES_TOOL, DSH_HTML_RENDER_TOOL, DSH_SKILL_INSTALL_TOOL, DshOpsAction, DshPermissionPreset, DshProgressiveCapability, parseDshPermissionPreset } from '../../shared/dshEngine/hostConstants';
+import { Media } from '../../shared/localWeb/media';
 import { MediaSelectionMode } from '../../shared/media/defaultPolicy';
 import { OfficeEditorId } from '../../shared/office/core/officeEditor';
 import { CoreSkillId } from '../../shared/skills/constants';
@@ -25,6 +26,7 @@ import { WEB_MODEL_PROVIDER as PROVIDER } from '../im/model';
 import type { createMcpApi } from '../mcp/api';
 import { MCP_PREFIX } from '../mcp/constants';
 import { IMAGE_TOOL, imageProvider } from '../media/image';
+import { isMediaTool, managedProvider } from '../media/managed';
 import { attachSubagents, buildRoster } from '../workspaces/delegation';
 import { createSideManager } from './advancedSide';
 import { bindAdvancedStore } from './advancedStore';
@@ -166,7 +168,8 @@ export class Harness {
       if (toolName === DSH_HTML_RENDER_TOOL) {
         return { kind: request.permissionPreset === DshPermissionPreset.ReadOnly ? Decision.Deny : Decision.Allow };
       }
-      if (toolName === IMAGE_TOOL) {
+      if (isMediaTool(toolName)) {
+        if (!active?.imageTool?.listDescriptors().some(tool => tool.name === toolName)) return { kind: Decision.Deny };
         return { kind: active?.imageTool && request.permissionPreset !== DshPermissionPreset.ReadOnly ? Decision.Allow : Decision.Deny };
       }
       if (active?.mcpTools.has(toolName) || active?.turn.tools?.some(tool => tool.name === toolName)) {
@@ -200,7 +203,8 @@ export class Harness {
           signal,
         });
       }
-      if (request.toolName === IMAGE_TOOL) {
+      if (isMediaTool(request.toolName)) {
+        if (!active?.imageTool?.listDescriptors().some(tool => tool.name === request.toolName)) return failure('Tool unavailable');
         if (!active?.imageTool || this.adapter.getEffectivePermissionPreset(id) === DshPermissionPreset.ReadOnly) {
           return failure('Image generation is unavailable for this task.');
         }
@@ -511,8 +515,14 @@ export class Harness {
     const active: Active = { turn, im: !!nativeOptions?.imPlatform, requestId, id, model, config, cwd, skills, sent: new Map(), mcpTools: new Map(),
       admission: Promise.withResolvers<boolean>() };
     active.imHistory = this.im?.history;
-    const image = config.media?.image;
-    if (image) active.imageTool = imageProvider(image, {
+    const service = this.store.options.managedMedia;
+    const available = service?.models() ?? [];
+    const image = service ? undefined : config.media?.image;
+    if (service && available.length) active.imageTool = managedProvider(service, {
+      cwd, signal: turn.signal, attachments: nativeOptions?.imageAttachments,
+      approve: async (name, detail) => !turn.unattended && await turn.confirmTool(name, detail),
+    });
+    else if (image) active.imageTool = imageProvider(image, {
       cwd, signal: turn.signal, attachments: nativeOptions?.imageAttachments,
       approve: async detail => turn.unattended || await turn.confirmTool(IMAGE_TOOL, detail),
     });
@@ -525,9 +535,13 @@ export class Harness {
       const options = {
         ...nativeOptions, agentId, workspaceRoot: cwd, messageSkillIds: activeSkillIds.filter(item => skills.includes(item)),
         requestId, skipTodoUpdates: nativeOptions?.skipTodoUpdates, skipInitialUserMessage: !nativeOptions || nativeOptions.skipInitialUserMessage === true,
-        mediaSelection: image ? { mode: MediaSelectionMode.Auto, imageModelId: image.model } : nativeOptions?.mediaSelection,
+        mediaSelection: service ? { mode: MediaSelectionMode.Auto,
+          imageModelId: available.find(item => item.kind === Media.Image)?.id,
+          videoModelId: available.find(item => item.kind === Media.Video)?.id,
+        } : image ? { mode: MediaSelectionMode.Auto, imageModelId: image.model } : nativeOptions?.mediaSelection,
         systemPrompt: [profile?.systemPrompt, nativeOptions?.systemPrompt, turn.instructions,
-          image && nativeOptions?.imageAttachments?.length
+          available.length ? 'Enterprise media results are asynchronous. Return the task IDs. Users can preview them in the media studio.' : '',
+          active.imageTool && nativeOptions?.imageAttachments?.length
             ? 'The image editing tool accepts these attached image filenames: ' + JSON.stringify(nativeOptions.imageAttachments.map(item => item.name))
             : ''].filter(Boolean).join('\n'),
       };

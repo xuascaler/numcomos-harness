@@ -96,6 +96,7 @@ export function createWorkspaces(directory: string, agentDataDir?: string, disk?
       channelsBundleDir,
       listAgents: registry.list, agentDataDir: () => dataDirectory(AgentId.Main), workingDirectoryFor, diskRoot,
       skillsDir: join(home, 'skills'), preferencesDir: home, managedModel: policy?.model,
+      managedMedia: policy?.media,
       resolveCwd: (requested: string) => requested.trim() ? validate(requested) : workingDirectoryFor(id),
     });
     return { agent, close: agent.close };

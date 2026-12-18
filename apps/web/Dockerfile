@@ -18,6 +18,7 @@ RUN npm run build
 FROM node:24-bookworm-slim AS control
 COPY --from=build /repo/apps/web/dist/control.mjs /app/control.mjs
 COPY --from=build /repo/apps/web/dist/center.* /app/
+COPY apps/web/api/media/LICENSE.dsh-media-gen /app/licenses/
 USER node
 EXPOSE 8080
 ENTRYPOINT ["node","/app/control.mjs"]

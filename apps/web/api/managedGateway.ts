@@ -8,6 +8,7 @@ import type postgres from 'postgres';
 import { DshView, LocalPage, LocalSocket } from '../../../src/shared/localWeb/constants';
 import { forwardHttp, forwardSocket, rejectUpgrade } from '../../../src/shared/localWeb/forward';
 import { ManagedWeb as M, publicOrigin } from '../../../src/shared/localWeb/managed';
+import { Media } from '../../../src/shared/localWeb/media';
 import { OfficeSocketPath } from '../../../src/web/office/constants';
 import { Ops, Route } from '../contract';
 import { audit, type Directory } from './center';
@@ -22,7 +23,7 @@ const Method = { Get: 'GET', Post: 'POST', Head: 'HEAD', Delete: 'DELETE', Patch
 const authPaths = new Set<string>([M.Login, M.Logout, M.Register, M.Session, M.Refresh]);
 const sockets = new Set<string>([LocalSocket.Path, OfficeSocketPath]);
 const landingPages = new Set<string>([LocalPage.ModelSetup, DshView.Page, M.Center]);
-const platformPaths = new Set<string>([Route.identity, Route.users, Route.skills, Route.ops, Route.resources,
+const platformPaths = new Set<string>([Media.Api, Media.Asset, Media.Admin, Route.identity, Route.users, Route.skills, Route.ops, Route.resources,
   Route.pluginHealth, Route.uiPlugins]);
 function landing(value: unknown) {
   return typeof value === 'string' && landingPages.has(value) ? value : '/';

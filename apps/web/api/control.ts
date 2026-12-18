@@ -7,6 +7,8 @@ import { publicOrigin } from '../../../src/shared/localWeb/managed';
 import { Route, ServiceRole } from '../contract';
 import { migratePlatform } from './cutover';
 import { modelEndpoints, patchSettings, scaleDeployment } from './kubernetes';
+import { mediaSettings } from './media/catalog';
+import { bucketSettings } from './media/storage';
 import { thresholds } from './monitoring';
 import { platform } from './platform';
 import { vaultKey } from './providers';
@@ -22,6 +24,7 @@ async function connect() {
     try {
       return await platform({
         managedOrigin,
+        media: managedOrigin ? { ...mediaSettings(env), bucket: bucketSettings(env) } : undefined,
         users, metricsToken: env.METRICS_TOKEN, thresholds: limits, admins: ids(env.PLATFORM_ADMINS), reserved: ids(env.RESERVED_RUNTIMES),
         oidc: env.OIDC_ISSUER || env.OIDC_CLIENT_ID || env.OIDC_CLIENT_SECRET ? {
           issuer: env.OIDC_ISSUER ?? '', origin: env.PUBLIC_ORIGIN ?? '',
@@ -108,12 +111,20 @@ const alerts = scheduler && env.ALERT_WEBHOOK_URL ? setInterval(() => {
     .finally(() => { sending = false; });
 }, 30000) : undefined;
 const timer = scheduler ? setInterval(() => { heartbeat = Date.now(); void poll(); }, 250) : undefined;
+const pendingMedia = new Set<Promise<void>>();
+const mediaTimer = scheduler && managedOrigin ? setInterval(() => {
+  if (pendingMedia.size >= 2) return;
+  const run = control.mediaTick().catch(() => console.error('[Media] Scheduler unavailable'))
+    .finally(() => pendingMedia.delete(run));
+  pendingMedia.add(run);
+}, 1000) : undefined;
 server.listen(8080, '0.0.0.0');
 process.once('SIGTERM', () => {
   clearInterval(instances);
   clearInterval(alerts);
   clearInterval(reports);
   clearInterval(timer);
+  clearInterval(mediaTimer);
   control.drain();
-  server.close(() => { void control.close(); });
+  server.close(() => { void Promise.allSettled([...pendingMedia]).then(() => control.close()); });
 });

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { type Account, Management as Op, Route, type Skill } from '../contract';
+import MediaPanel from './MediaPanel';
 import { Operations } from './Operations';
 
 const en = {
   ops: 'Enterprise admin',
+  media: 'Media studio',
   title: 'Management center', users: 'Users', skills: 'Shared Skills', close: 'Close', refresh: 'Refresh',
   empty: 'No published skills', label: 'Display name', enabled: 'Enabled', admin: 'Administrator',
   subject: 'OIDC subject (sub)', save: 'Save', rotate: 'Issue new token', revoke: 'Revoke access',
@@ -19,6 +21,7 @@ const en = {
 };
 const zh: typeof en = {
   ops: '企业运维',
+  media: '媒体生成',
   title: '管理中心', users: '用户管理', skills: '共享 Skills', close: '关闭', refresh: '刷新',
   empty: '暂无已发布的技能', label: '显示名称', enabled: '启用', admin: '管理员',
   subject: '企业身份标识（sub）', save: '保存', rotate: '签发新令牌', revoke: '撤销令牌与会话',
@@ -42,6 +45,7 @@ export function Center({ request, disabled, standalone, member }: Props & { memb
   const [skills, setSkills] = useState<Skill[]>([]);
   const isAdmin = standalone ? !member : !!me?.admin;
   const [ops, manage] = useState(!!standalone && !member);
+  const [media, setMedia] = useState(false);
   const [users, tab] = useState(false);
   const [filter, search] = useState('');
   const [message, show] = useState('');
@@ -49,6 +53,7 @@ export function Center({ request, disabled, standalone, member }: Props & { memb
   const [renew, relogin] = useState(false);
   const [revision, update] = useState(0);
   async function load(accountsTab: boolean, payload?: object) {
+    setMedia(false);
     manage(false);
     wait(true);
     show('');
@@ -88,14 +93,18 @@ export function Center({ request, disabled, standalone, member }: Props & { memb
       onClose={() => { manage(false); if (renew) location.reload(); show(''); setAccounts([]); setSkills([]); tab(false); }}>
       <fieldset disabled={busy}>
         {(!standalone || renew) && <button className="end" onClick={() => standalone ? location.reload() : dialog.current?.close()}>{t('close')}</button>}
-        {isAdmin && <button disabled={renew} aria-current={ops} onClick={() => {
-          show(''); manage(true);
+        {isAdmin && <button disabled={renew} aria-current={ops && !media} onClick={() => {
+          show(''); manage(true); setMedia(false);
         }}>{t('ops')}</button>}
+        {standalone && isAdmin && <button disabled={renew} aria-current={media} onClick={() => {
+          show(''); manage(true); setMedia(true);
+        }}>{t('media')}</button>}
         <button disabled={renew} aria-current={!ops && !users} onClick={() => load(false)}>{t('skills')}</button>
         {isAdmin && <button disabled={renew} aria-current={!ops && users} onClick={() => load(true)}>{t('users')}</button>}
         {!ops && <button disabled={renew} onClick={() => load(users)}>{t('refresh')}</button>}
         <p role="status">{message}</p>
-        {renew ? null : ops && isAdmin ? <Operations request={request} /> : users ? <>
+        {renew ? null : media && isAdmin ? <MediaPanel request={request} zh={navigator.language.startsWith('zh')} /> :
+          ops && isAdmin ? <Operations request={request} /> : users ? <>
           <small>{t('reserved')} {me?.issuer}</small>
           {accounts.map(a => <details key={a.owner + revision}>
             <summary>{a.label ?? t('spare')} · {a.owner} {a.admin && t('admin')} · {!a.enabled ? t('off') :

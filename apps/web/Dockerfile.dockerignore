@@ -24,6 +24,7 @@ SKILLs/**/.env*
 !apps/web/officeDocument.ts
 !apps/web/uiPlugins.ts
 !apps/web/api/*.ts
+!apps/web/api/media/**
 !apps/web/ui/*
 !apps/web/deploy/nginx.conf
 !dsh-bundles/lobsterai-host/**

@@ -1,4 +1,4 @@
-import { ArrowRightOnRectangleIcon, ArrowTopRightOnSquareIcon, ExclamationTriangleIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
+import { ArrowRightOnRectangleIcon, ArrowTopRightOnSquareIcon, ExclamationTriangleIcon, PhotoIcon, PuzzlePieceIcon } from '@heroicons/react/24/outline';
 import { AgentId } from '@shared/agent';
 import { ENABLE_EXPERT_PLAZA_UI, ENABLE_MOBILE_REMOTE_AND_CLOUD_SYNC } from '@shared/featureFlags';
 import { ManagedWeb } from '@shared/localWeb/managed';
@@ -129,6 +129,7 @@ const SIDEBAR_LOGIN_PROMO_TIP_DURATION_MS = 5000;
 const normalizeAgentId = (agentId?: string | null) => agentId?.trim() || AgentId.Main;
 const sidebarNavItemBaseClassName =
   'group w-full inline-flex min-h-[34px] py-1 items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[length:var(--lobster-text-sidebarCompact)] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35';
+const MediaStudio = React.lazy(() => import('../web/MediaStudio'));
 const sidebarNavItemClassName =
   `${sidebarNavItemBaseClassName} font-normal text-foreground/90 hover:bg-[var(--lobster-sidebar-item-hover)] hover:text-foreground`;
 const activeSidebarNavItemClassName =
@@ -461,6 +462,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   }, []);
 
   const sidebarLanguage: 'zh' | 'en' = i18nService.getLanguage() === 'en' ? 'en' : 'zh';
+  const [mediaOpen, setMediaOpen] = useState(false);
   const orderedDshPlugins = useMemo(
     () => sortPluginsByDisplayOrder(installedDshPlugins, dshPluginOrder),
     [installedDshPlugins, dshPluginOrder],
@@ -997,6 +999,13 @@ const Sidebar: React.FC<SidebarProps> = ({
             <span className="min-w-0 truncate">{i18nService.t('librarySidebarTitle')}</span>
           </button>}
           <EnterpriseSlot name={Slot.sidebar} />
+          {managedOwner && <button className={sidebarNavItemClassName} onClick={() => setMediaOpen(true)}>
+            <PhotoIcon className={sidebarNavIconClassName} />
+            <span className="min-w-0 truncate">{i18nService.t('webMediaCenter')}</span>
+          </button>}
+          {managedOwner && mediaOpen && <React.Suspense fallback={null}>
+            <MediaStudio owner={managedOwner} zh={sidebarLanguage === 'zh'} close={() => setMediaOpen(false)} />
+          </React.Suspense>}
           {managedOwner && <a className={sidebarNavItemClassName} href={ManagedWeb.Center}>
             <PuzzlePieceIcon className={sidebarNavIconClassName} />
             <span className="min-w-0 truncate">{i18nService.t('webManagedCenter')}</span>
