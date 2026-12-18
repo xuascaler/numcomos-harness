@@ -11,6 +11,22 @@ import { remoteWorkerBuilds } from './remote-workers.config';
 // PORT lets tooling (e.g. browser preview) assign a free port; electron:dev
 // pins 5175 via the --port CLI flag, which overrides server.port anyway.
 const devPort = Number(process.env.PORT ?? '') || 5175;
+
+// Let the pre-React shell paint before Electron waits on the development
+// module graph. Only the main window uses this entry. Keep Vite HMR intact.
+function desktopShell(): Plugin {
+  return {
+    name: 'desktop-dev-shell',
+    apply: 'serve',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html, context) {
+        if (context.path !== '/' && context.path !== '/index.html') return;
+        return html.replace('src="/src/renderer/main.tsx"', 'src="/src/renderer/desktopDev.ts"');
+      },
+    },
+  };
+}
 // Keep production and development dependency transforms aligned with Electron.
 // The Word layout engine initializes HarfBuzz with top-level await.
 const rendererTarget = 'es2022';
@@ -204,6 +220,7 @@ export default defineConfig(({ command }) => {
       ...remoteWorkerBuilds(),
     ]),
     renderer(),
+    desktopShell(),
     {
       name: 'word-panel-dev-refresh',
       apply: 'serve',
@@ -274,10 +291,12 @@ export default defineConfig(({ command }) => {
         // Main and preload have separate Rollup watchers. Their edits must not navigate the renderer.
         path.resolve(__dirname, 'src/main'),
         '**/dist-electron/**',
+        '**/apps/web/dist/**',
       ],
     },
   },
   optimizeDeps: {
+    entries: ['index.html', 'word-panel.html', 'desktop-companion.html', 'companion-composer.html', 'companion-screenshot.html'],
     exclude: ['electron'],
     esbuildOptions: {
       target: rendererTarget,
